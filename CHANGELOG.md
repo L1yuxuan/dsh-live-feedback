@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.2 — 2026-12-21
+
+### Fixed — release audit found a stale version and dead code
+
+- The host runtime still advertised `0.3.0` even though package.json and the installed bundle were `0.3.1`. Version is now a single exported constant (`0.3.2`) used by `/health`; a manifest-consistency test prevents the package, host runtime and diagnostics from drifting again.
+- Removed the legacy `POST /interject` write endpoint and its body parser. The unified native-composer version never used it; only read-only GET diagnostics and the original composer remain. This removes an unnecessary write surface and dead code.
+
+### Audit
+
+- `node --check index.js`, `node --check client.js`, and all host tests pass; tracked files match the published bundle list and the working tree is clean. No third-party runtime dependencies, `eval`, `innerHTML`, child process or environment-token access in the plugin.
+- Live UI-verified on DSH: auto sets one card at the compact 1424×924 viewport; manual 2 shows two (#14,#13); manual 1 shows one; Auto restores one and the accessibility tree confirms its `aria-pressed="true"`. Feedback history count remains 8 while only one/two cards are pinned.
+
 ## 0.3.1 — 2026-12-21
 
 ### Changed — less screen coverage

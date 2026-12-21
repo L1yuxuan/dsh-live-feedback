@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { apply, name } from '../index.js'
+import { readFileSync } from 'node:fs'
+import { apply, name, version } from '../index.js'
 
 const API = '/dsh-live-feedback/api'
 
@@ -122,6 +123,15 @@ async function waitFor(predicate, timeout = 1500) {
 
 test('exports expect the standard Cordis host plugin shape', () => {
   assert.equal(name, 'dsh-live-feedback')
+})
+
+test('package version, runtime export and /health advertise the same release', async () => {
+  const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(version, manifest.version)
+  const env = harness(() => 'ACTION: continue\n收到。')
+  assert.equal((await env.health()).version, version)
+  assert.equal((await env.health()).version, '0.3.2')
+  env.dispose()
 })
 
 test('native running Enter/steer triggers independent supervisor and delivers an adjust directive', async () => {

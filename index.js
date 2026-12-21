@@ -12,15 +12,14 @@
 import { randomUUID } from 'node:crypto'
 
 export const name = 'dsh-live-feedback'
+export const version = '0.3.2'
 export const inject = ['webServer', 'agents']
 
-const VERSION = '0.3.0'
+const VERSION = version
 const API_PATH = '/dsh-live-feedback/api'
 const OWN_PREFIX = '[实时反馈·用户插话] '
 const DIRECTIVE_PREFIX = '[实时反馈·监督建议] '
 const OLD_INLINE_PREFIX = '【修改要求｜请基于当前任务继续执行，不要改变任务目标】'
-const MAX_INTERJECTION = 4000
-const MAX_BODY = 64 * 1024
 const SUPERVISOR_TIMEOUT_MS = 45000
 const MAX_FEEDBACK = 16
 const MAX_CONSTRAINTS = 8
@@ -151,23 +150,6 @@ function directiveText(action, spoken, reply, interrupted = false) {
     ? '保留已完成且可保留的成果，先向用户说明实际做到哪里、哪些尚未完成，以及是否存在无法撤销的副作用。不要声称未执行的操作已完成。'
     : '立即按用户最新要求继续完成并直接交付修正后的最终结果。若新要求改变了方向、篇幅或格式，下一段输出必须给出完整、自包含的新版本，不得只回复“收到”“已调整”或声称已经修改而不交付成品；用户要求只输出正文时，就直接输出正文。与最新要求冲突的旧方向内容视为作废，不要继续补充、沿用或把它混入新版本。未被要求修改且仍然正确的内容无需无意义地重写，但不得以此为由省略修正版。'
   return `${DIRECTIVE_PREFIX}${head}\n用户插话原文：${spoken}\n即时反馈：${reply || '请优先遵循用户最新要求。'}\n${tail}`
-}
-
-async function readBody(req) {
-  const chunks = []
-  let size = 0
-  for await (const chunk of req) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    size += buf.length
-    if (size > MAX_BODY) throw Object.assign(new Error('payload-too-large'), { status: 413 })
-    chunks.push(buf)
-  }
-  if (!chunks.length) return {}
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
-  } catch {
-    throw Object.assign(new Error('invalid-json'), { status: 400 })
-  }
 }
 
 /**
@@ -763,27 +745,6 @@ export function apply(ctx) {
             constraints: state.constraints.map((item) => ({ ...item })),
             supervisorPending: state.tasks.size + state.supervisorQueue.length,
           })
-        }
-        if (req.method === 'POST' && path === '/interject') {
-          const body = await readBody(req)
-          const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : ''
-          const text = typeof body.text === 'string' ? body.text.trim() : ''
-          if (!sessionId || !text) return send(400, { ok: false, error: 'session-and-text-required' })
-          if (text.length > MAX_INTERJECTION) return send(413, { ok: false, error: 'interjection-too-long', max: MAX_INTERJECTION })
-          if (!agents || typeof agents.get !== 'function') return send(503, { ok: false, error: 'agents-unavailable' })
-          const agent = agents.get(sessionId)
-          if (!agent) return send(404, { ok: false, error: 'agent-not-found' })
-          if (agent.status !== 'running') return send(409, { ok: false, error: 'agent-not-running' })
-          if (typeof agent.steer !== 'function') return send(503, { ok: false, error: 'steer-unavailable' })
-          const message = {
-            id: 'lf-user-' + randomUUID(),
-            role: 'user',
-            source: { kind: 'user' },
-            content: [{ type: 'text', text: OWN_PREFIX + text }],
-          }
-          agent.steer(message)
-          startSupervisor(agent, message, text, 'live-feedback')
-          return send(200, { ok: true, messageId: message.id })
         }
         return send(404, { ok: false, error: 'not-found' })
       } catch (error) {

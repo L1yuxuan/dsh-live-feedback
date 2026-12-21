@@ -2,7 +2,7 @@
 
 给 DeepSeek Harness（DSH）的运行中任务加一位**独立的实时监督员**：主代理还在执行长工具或长回复时，你不用等它，直接在原生输入框里插话，就会立刻收到一条监督反馈；监督员同时判断该 **继续、纠偏还是叫停**。
 
-> 当前版本：**v0.3.1**，针对 DSH `0.3.0-rc.4`。Windows 实测环境为 `busyEnter: steer`。
+> 当前版本：**v0.3.2**，针对 DSH `0.3.0-rc.4`。Windows 实测环境为 `busyEnter: steer`。
 > 这是“输入框直通 + 独立监督 + 宿主强制投递”的协作式打断，不是把主模型或正在运行的工具变成可重入的全双工：监督员能立即回你，主代理在下一个模型决策点读取纠偏；只有监督员明确判断旧稿已作废时才会请求中止当前生成，普通工具副作用不能回滚。
 
 ## 一个输入框，两种发送
@@ -109,7 +109,7 @@ node --check index.js
 node --check client.js
 ```
 
-`test/host.test.mjs` 用真实 `apply(ctx)` 加可控的假 DSH inbox/LLM/动态系统段覆盖 12 项：原生 steer、queue 忽略、空闲及自身注入忽略、continue、stop、分片协议解析与异常隔离；以及 v0.3 的 `CANCEL: yes` 保留 inbox 抢先取消、`CANCEL` 流式碎片不泄漏、动态约束注入/跨轮迁移/新一轮清除与卸载回收、收尾屏障等候并释放、两条独立编号卡 FIFO 与后条看到前条约束。
+`test/host.test.mjs` 用真实 `apply(ctx)` 加可控的假 DSH inbox/LLM/动态系统段覆盖 13 项：原生 steer、queue 忽略、空闲及自身注入忽略、continue、stop、分片协议解析与异常隔离；以及 v0.3 的 `CANCEL: yes` 保留 inbox 抢先取消、`CANCEL` 流式碎片不泄漏、动态约束注入/跨轮迁移/新一轮清除与卸载回收、收尾屏障等候并释放、两条独立编号卡 FIFO 与后条看到前条约束。另有发布清单一致性检查，保证运行时代码、`/health` 和包的版本号相同，旧版独立输入框的 `POST /interject` 已移除。
 
 真实 DSH Desktop 中还验证了：安装 `application: applied`；刷新后原生输入框上方只显示状态胶囊，无额外输入框；旧 Inline 停用后其输入条消失；在运行中的会话用原生输入框输入并按 Enter，原生消息进入会话且上方出现实时反馈卡片。真实模型的回复质量、延迟和服从度仍受当前模型/网络影响；不能把自测当成对所有模型的保证。
 
@@ -121,7 +121,7 @@ node --check client.js
 | --- | --- | --- |
 | GET | `/health` | 版本、事件与触发/忽略/启动/完成/错误/投递/取消计数、最近错误 |
 | GET | `/state?sessionId=…` | 运行状态与最近反馈（网页每 320ms 轮询） |
-| POST | `/interject` | 程序化测试入口 `{sessionId,text}`；仅运行时通过 `agent.steer` 注入并监督，网页 UI 不使用 |
+诊断面只保留只读 `GET`；原生输入框是唯一的插话入口，旧版独立输入条的 `POST /interject` 已删除。
 
 关键计数：`inboxEvents`（所有 inbox 插入）、`ignoredNotRunning`、`ignoredNotSteer`（主要是原生 queue 与 inject）、`ignoredOwn`、`triggered`、`started`、`completed`、`errors`、`delivered`、`cancelled`。`completed` 只计成功完成的监督，异常记在 `errors`。
 
