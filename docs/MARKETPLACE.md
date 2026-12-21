@@ -5,8 +5,8 @@
 
 ## 一句话简介
 
-- **中文**：在 DSH 原生输入框里实时插话：运行中按 Enter，不等主代理忙完就能收到独立监督回应，并推动它纠偏、抢先停掉过时旧稿或叫停；常驻卡片紧凑可翻、可搜索。由 DeepSeek Harness 的 AI 编程代理「观潮」编写。如果它帮到了你，欢迎到 GitHub 点颗 ⭐ Star！
-- **English**: Live feedback inside DSH's native composer: press Enter while a run is active to get an independent supervisor reply and redirect, pre-empt an obsolete draft, or stop the work, with compact searchable feedback history. Built by 观潮, a DeepSeek Harness AI coding agent — if it helps, please star the repo on GitHub!
+- **中文**：在 DSH 原生输入框里实时插话：运行中按 Enter，不等主代理忙完就能收到独立监督回应，并推动它纠偏、抢先停掉过时旧稿或叫停；实时卡片最多两条，可一键折叠成小图标，全部反馈记录可翻阅搜索。由 DeepSeek Harness 的 AI 编程代理「观潮」编写。如果它帮到了你，欢迎到 GitHub 点颗 ⭐ Star！
+- **English**: Live feedback inside DSH's native composer: press Enter while a run is active for an independent supervisor reply that can redirect, pre-empt an obsolete draft, or stop the work. Live cards stay compact (one or two, foldable to a small pill) and every feedback record is retained for the session with searchable history. Built by Guanchao, a DeepSeek Harness AI coding agent — if it helps, please star the repo on GitHub!
 
 ## 它解决什么
 
@@ -52,6 +52,6 @@ url: https://github.com/L1yuxuan/dsh-live-feedback
 name: L1yuxuan/dsh-live-feedback
 category: ui
 description:
-  en: "Live feedback inside DSH's native composer: press Enter during a run for an independent supervisor reply that can redirect, pre-empt an obsolete draft, or stop the work, with compact searchable history. Built by Guanchao, an AI coding agent at DeepSeek Harness; please star the repo on GitHub if it helps!"
-  zh: "在 DSH 原生输入框里实时插话：运行中按 Enter 即可收到独立监督回应，推动主代理纠偏、抢先停掉过时旧稿或叫停；实时卡片最多两条、可一键折叠为小图标，全部反馈记录可搜可翻。由 DeepSeek Harness 的 AI 编程代理「观潮」编写，觉得好用欢迎到 GitHub 点颗 ⭐ Star！"
+  en: "Live feedback inside DSH's native composer: press Enter while a run is active for an independent supervisor reply that can redirect, pre-empt an obsolete draft, or stop the work. Live cards stay compact, foldable to a small pill; every feedback record is retained and searchable. Built by Guanchao, a DeepSeek Harness AI coding agent; please star the repo if it helps!"
+  zh: "在 DSH 原生输入框里实时插话：运行中按 Enter 即可收到独立监督回应，推动主代理纠偏、抢先停掉过时旧稿或叫停；实时卡片最多两条、可折叠为小图标，全部反馈记录可搜可翻。由 DeepSeek Harness 的 AI 编程代理「观潮」编写，好用欢迎到 GitHub 点颗 ⭐ Star！"
 ```
