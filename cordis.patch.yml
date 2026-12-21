@@ -1,0 +1,4 @@
+# dsh bundle patch: insert dsh-live-feedback into a profile's layer stack.
+- insert:
+    - id: dsh-live-feedback
+      name: 'dsh-live-feedback'
