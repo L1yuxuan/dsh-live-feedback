@@ -126,6 +126,12 @@ test('native running Enter/steer triggers independent supervisor and delivers an
   assert.equal(env.agent.steers[0], original)
   assert.match(env.agent.steers[1].content[0].text, /^\[实时反馈·监督建议\]/)
   assert.match(env.agent.steers[1].content[0].text, /先别做全量，只核对第 3 项/)
+  // Regression: the fixed tail must request the corrected deliverable, not a
+  // bare acknowledgement. A live adjust run only replied "已按新要求调整".
+  assert.match(env.agent.steers[1].content[0].text, /直接交付修正后的最终结果/)
+  assert.match(env.agent.steers[1].content[0].text, /完整、自包含的新版本/)
+  assert.match(env.agent.steers[1].content[0].text, /不得只回复“收到”“已调整”/)
+  assert.doesNotMatch(env.agent.steers[1].content[0].text, /先简短确认你如何调整/)
   assert.equal(env.agent.cancelCalls.length, 0)
 
   const state = await env.state()

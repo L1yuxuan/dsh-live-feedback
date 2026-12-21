@@ -12,7 +12,7 @@ import { randomUUID } from 'node:crypto'
 export const name = 'dsh-live-feedback'
 export const inject = ['webServer', 'agents']
 
-const VERSION = '0.2.0'
+const VERSION = '0.2.1'
 const API_PATH = '/dsh-live-feedback/api'
 const OWN_PREFIX = '[实时反馈·用户插话] '
 const DIRECTIVE_PREFIX = '[实时反馈·监督建议] '
@@ -118,7 +118,7 @@ function directiveText(action, spoken, reply) {
     : '监督员判断需要调整方向。请在下一次可决策时优先响应用户的最新要求，修正旧计划中冲突的部分。'
   const tail = action === 'stop'
     ? '保留已完成且可保留的成果，先向用户说明实际做到哪里、哪些尚未完成，以及是否存在无法撤销的副作用。不要声称未执行的操作已完成。'
-    : '先简短确认你如何调整；不要机械重复已不合适的部分，也不要无故扩大任务范围。'
+    : '立即按用户最新要求继续完成并直接交付修正后的最终结果。若新要求改变了方向、篇幅或格式，下一段输出必须给出完整、自包含的新版本，不得只回复“收到”“已调整”或声称已经修改而不交付成品；用户要求只输出正文时，就直接输出正文。与最新要求冲突的旧方向内容视为作废，不要继续补充、沿用或把它混入新版本。未被要求修改且仍然正确的内容无需无意义地重写，但不得以此为由省略修正版。'
   return `${DIRECTIVE_PREFIX}${head}\n用户插话原文：${spoken}\n即时反馈：${reply || '请优先遵循用户最新要求。'}\n${tail}`
 }
 

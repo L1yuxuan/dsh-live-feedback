@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1 — 2026-12-21
+
+### Fixed
+
+- Removed the `adjust` directive tail “先简短确认你如何调整；不要机械重复…”. A real DSH demo showed the main agent followed that wording literally: after “篇幅改成400字吧” it replied only “已按新要求调整…约400字” and did not output the revised article. The directive now requires an immediately delivered, complete, self-contained corrected result for direction/length/format changes, explicitly forbids a bare acknowledgement or claiming a change without delivering it, and marks conflicting old-direction content as superseded. It also preserves a user's “只输出正文” constraint instead of forcing a meta confirmation.
+- Added wording regression checks to the native adjust host test. All 8 tests still pass.
+
 ## 0.2.0 — 2026-12-21
 
 ### Changed

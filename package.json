@@ -1,6 +1,6 @@
 {
   "name": "dsh-live-feedback",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "原生输入框里直接插话的即时监督与反馈：运行中 Enter 触发独立监督并立即回应用户，判断继续、纠偏或叫停；Ctrl+Enter 保留原生排队。无额外输入框。",
   "type": "module",
   "main": "./index.js",
