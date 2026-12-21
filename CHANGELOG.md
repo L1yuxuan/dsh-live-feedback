@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.1 — 2026-12-21
+
+### Changed — less screen coverage
+
+- The live card window is now responsive and capped at two cards. In **Auto** (default), a viewport shorter than `1000px` shows only the newest **one** card; taller viewports show up to two. It re-evaluates on window resize.
+- Added a compact `自动·N｜1｜2` control beside the feedback-record button. Users can pin one or two live cards regardless of viewport; choosing Auto restores responsive behavior and removes the preference. The hard upper limit stays two because the newest reply is the actionable one and additional cards give diminishing value while covering more of the conversation.
+- Manual choices persist in one browser `localStorage` key (`dsh-live-feedback:visible-limit`); no feedback text enters that storage. History and local keyword search still include all retained feedback regardless of the live limit.
+
+### Verified
+
+- Client syntax check passes; the 12 existing host tests still pass unchanged.
+- Live DSH at a 1424×924 window shows `自动·1` active and exactly one card (#14); choosing `2` immediately shows two cards (#14, #13); choosing `1` returns to one; choosing `自动` resets the preference and shows one again on the compact window.
+
 ## 0.3.0 — 2026-12-21
 
 ### Changed — correction that lasts

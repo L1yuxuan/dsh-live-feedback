@@ -20,15 +20,32 @@
       var LABELS = { continue: '继续执行', adjust: '已纠偏', stop: '已叫停旧方向' }
       var COLORS = { continue: '#7dd3fc', adjust: '#fbbf24', stop: '#fb7185' }
       // No countdown, no manual dismissal, no hunting by scroll. The live
-      // window is exactly two cards, newest first: each new interjection
-      // immediately takes the top slot and pushes the oldest card out into
-      // the reopenable history fold.
-      var VISIBLE_LIMIT = 2
+      // window is newest-first and hard-capped at two cards. Compact windows
+      // default to one; the user can pin Auto, 1 or 2 from the tiny control.
+      var MAX_VISIBLE = 2
+      var COMPACT_HEIGHT = 1000
+      var LIMIT_KEY = 'dsh-live-feedback:visible-limit'
+      function adaptiveLimit() {
+        if (typeof window === 'undefined') return MAX_VISIBLE
+        return window.innerHeight < COMPACT_HEIGHT ? 1 : MAX_VISIBLE
+      }
+      function readLimitChoice() {
+        try {
+          var saved = window.localStorage.getItem(LIMIT_KEY)
+          if (saved === '1' || saved === '2') return Number(saved)
+        } catch (ignored) { /* storage may be unavailable */ }
+        return null
+      }
       var CSS = [
         '.lf-shell{display:flex;flex-direction:column;gap:8px;padding:6px 2px 2px;color:#e7edf8;font-family:inherit;font-size:13px;line-height:1.55;box-sizing:border-box}',
         '.lf-shell *{box-sizing:border-box}',
         '.lf-feed{display:flex;flex-direction:column;gap:8px;padding-right:2px}',
         '.lf-footer{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}',
+        '.lf-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:6px;margin-left:auto}',
+        '.lf-limit{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:999px;border:1px solid rgba(125,166,255,.2);background:rgba(22,32,53,.58)}',
+        '.lf-limit-btn{border:0;border-radius:999px;padding:1px 7px;background:transparent;color:#8fa3bf;font:inherit;font-size:11px;line-height:18px;cursor:pointer;transition:background .15s ease,color .15s ease}',
+        '.lf-limit-btn:hover{background:rgba(125,166,255,.12);color:#dbeafe}',
+        '.lf-limit-btn[aria-pressed="true"]{background:rgba(125,166,255,.22);color:#e6f4ff;font-weight:650}',
         '.lf-history-btn{display:inline-flex;align-items:center;gap:5px;cursor:pointer;border:1px solid rgba(125,166,255,.26);border-radius:999px;padding:3px 11px;background:rgba(24,36,60,.72);color:#b9d2f4;font:inherit;font-size:11.5px;line-height:18px;transition:background .15s ease,border-color .15s ease}',
         '.lf-history-btn:hover,.lf-history-btn[aria-expanded="true"]{background:rgba(41,64,104,.86);border-color:rgba(125,211,252,.48);color:#e0f2ff}',
         '.lf-history-btn .lf-count{color:#7dd3fc;font-weight:650}',
@@ -80,6 +97,12 @@
         var queryState = React.useState('')
         var query = queryState[0]
         var setQuery = queryState[1]
+        var choiceState = React.useState(readLimitChoice)
+        var limitChoice = choiceState[0]
+        var setLimitChoice = choiceState[1]
+        var autoState = React.useState(adaptiveLimit)
+        var autoLimit = autoState[0]
+        var setAutoLimit = autoState[1]
 
         React.useEffect(function () {
           if (typeof document === 'undefined') return
@@ -113,14 +136,30 @@
           setQuery('')
         }, [sid])
 
+        React.useEffect(function () {
+          if (typeof window === 'undefined') return
+          function syncAutoLimit() { setAutoLimit(adaptiveLimit()) }
+          syncAutoLimit()
+          window.addEventListener('resize', syncAutoLimit)
+          return function () { window.removeEventListener('resize', syncAutoLimit) }
+        }, [])
+
         if (!sid) return null
         var running = propRunning || !!snap.running
         // Cards keep their stable submission number (#n). The live window is
-        // the newest two, displayed newest-first; older cards never expire,
-        // they simply move into auto-folded history where they can be reopened.
+        // newest-first, capped at two and one by default on compact windows;
+        // older cards never expire and remain under the feedback-record button.
         var feedback = snap.feedback || []
         if (!running && feedback.length === 0) return null
-        var visibleCards = feedback.slice(-VISIBLE_LIMIT).reverse()
+        var visibleLimit = limitChoice === null ? autoLimit : limitChoice
+        var visibleCards = feedback.slice(-visibleLimit).reverse()
+        function chooseLimit(next) {
+          setLimitChoice(next)
+          try {
+            if (next === null) window.localStorage.removeItem(LIMIT_KEY)
+            else window.localStorage.setItem(LIMIT_KEY, String(next))
+          } catch (ignored) { /* manual choice still applies for this page */ }
+        }
         function orderOf(item) {
           var found = /^lf-(\d+)$/.exec(String(item.id || ''))
           return found ? ' #' + found[1] : ''
@@ -190,14 +229,21 @@
               h('kbd', null, 'Ctrl+Enter'),
               h('span', null, '原生排队')
             ) : null,
-            feedback.length ? h('button', {
-              type: 'button', className: 'lf-history-btn', 'aria-expanded': historyOpen ? 'true' : 'false',
-              title: historyOpen ? '收起反馈记录，回到最新两条' : '打开全部反馈记录，可以滚动翻阅和搜索',
-              onClick: function () { setHistoryOpen(function (open) { return !open }) }
-            },
-              h('span', null, historyOpen ? '收起记录' : '⌕ 反馈记录'),
-              h('span', { className: 'lf-count' }, feedback.length + ' 条')
-            ) : null
+            h('div', { className: 'lf-actions' },
+              h('div', { className: 'lf-limit', role: 'group', 'aria-label': '常驻实时卡片显示数量', title: '常驻卡片数量（最多 2 条）。自动：窗口高度小于 ' + COMPACT_HEIGHT + 'px 时显示 1 条，否则 2 条；手动选择会被记住。' },
+                h('button', { type: 'button', className: 'lf-limit-btn', 'aria-pressed': limitChoice === null ? 'true' : 'false', title: '按当前窗口高度自动适配（目前 ' + autoLimit + ' 条）', onClick: function () { chooseLimit(null) } }, '自动·' + autoLimit),
+                h('button', { type: 'button', className: 'lf-limit-btn', 'aria-pressed': limitChoice === 1 ? 'true' : 'false', title: '始终只常驻显示最新的 1 条', onClick: function () { chooseLimit(1) } }, '1'),
+                h('button', { type: 'button', className: 'lf-limit-btn', 'aria-pressed': limitChoice === 2 ? 'true' : 'false', title: '始终常驻显示最新的 2 条', onClick: function () { chooseLimit(2) } }, '2')
+              ),
+              feedback.length ? h('button', {
+                type: 'button', className: 'lf-history-btn', 'aria-expanded': historyOpen ? 'true' : 'false',
+                title: historyOpen ? '收起反馈记录，回到常驻的 ' + visibleLimit + ' 条实时卡片' : '打开全部反馈记录，可以滚动翻阅和搜索',
+                onClick: function () { setHistoryOpen(function (open) { return !open }) }
+              },
+                h('span', null, historyOpen ? '收起记录' : '⌕ 反馈记录'),
+                h('span', { className: 'lf-count' }, feedback.length + ' 条')
+              ) : null
+            )
           )
         )
       }
