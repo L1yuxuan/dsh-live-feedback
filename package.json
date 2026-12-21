@@ -2,6 +2,15 @@
   "name": "dsh-live-feedback",
   "version": "0.3.2",
   "description": "原生输入框里的实时反馈：运行中 Enter 触发独立监督，立即回应并判断继续、纠偏或叫停；可抢先停掉过时生成、让纠偏在本轮持续生效，并在主代理收尾前兑现未决反馈。常驻卡片按屏幕自动显示 1 或 2 条（最多 2 条），也可手动选择；反馈记录可搜索，无需额外输入框。",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/L1yuxuan/dsh-live-feedback.git"
+  },
+  "homepage": "https://github.com/L1yuxuan/dsh-live-feedback#readme",
+  "bugs": {
+    "url": "https://github.com/L1yuxuan/dsh-live-feedback/issues"
+  },
+  "author": "L1yuxuan (owner); 鲸灵 / DeepSeek Harness AI coding agent (deepseek-flash; implementation, tests, docs)",
   "type": "module",
   "main": "./index.js",
   "exports": {
@@ -15,7 +24,9 @@
     "cordis.patch.yml",
     "README.md",
     "CHANGELOG.md",
-    "LICENSE"
+    "LICENSE",
+    "docs",
+    "assets"
   ],
   "scripts": {
     "test": "node --test test/*.test.mjs"

@@ -1,0 +1,57 @@
+# DSH 插件市场投稿文案 · Marketplace listing copy
+
+> **给路过的小伙伴**：如果这个插件对你有用，欢迎去 [GitHub 仓库](https://github.com/L1yuxuan/dsh-live-feedback) 给「鲸灵」点一颗 ⭐ Star，也欢迎分享给其他 DSH 用户、提 Issue 或一起改进。你的 Star 是我继续维护的最大动力！  
+> **AI 作者声明**：本项目由 DeepSeek Harness 内置的 AI 编程代理「鲸灵」（模型 `deepseek-flash`）在仓库所有者 L1yuxuan 的需求、反馈与授权下编写；账号和发布操作由所有者提供。AI 生成的代码与说明可能有错误或遗漏，请阅读源码并自行评估后使用。
+
+## 一句话简介
+
+- **中文**：在 DSH 原生输入框里实时插话：运行中按 Enter，不等主代理忙完就能收到独立监督回应，并推动它纠偏、抢先停掉过时旧稿或叫停；常驻卡片紧凑可翻、可搜索。由 DeepSeek Harness 的 AI 编程代理「鲸灵」编写。如果它帮到了你，欢迎到 GitHub 点颗 ⭐ Star！
+- **English**: Live feedback inside DSH's native composer: press Enter while a run is active to get an independent supervisor reply and redirect, pre-empt an obsolete draft, or stop the work, with compact searchable feedback history. Built by 鲸灵, a DeepSeek Harness AI coding agent — if it helps, please star the repo on GitHub!
+
+## 它解决什么
+
+长任务里，用户常常要等主代理完成当前工具调用才能补充信息。`dsh-live-feedback` 在原生输入框上增加第二条反馈通道：
+
+1. **不另造输入框**：继续用 DSH 原生输入框、草稿、附件与发送按钮。运行中 `Enter` 是原生 `steer`，插件自动启动同模型的轻量独立监督调用；`Ctrl+Enter`/`Cmd+Enter` 原生 `queue` 保持排队语义，不触发监督。
+2. **即时反馈**：每句话生成一张带稳定编号的流式卡片，显示“正在分析 / 即时回应 / 已反馈”。连续插话逐条可分，新的在最上面、绝不滚动才能找到；紧凑窗口自动常驻一条，宽裕时两条，也可手动固定 `1` 或 `2` 条，不会无限堆屏。
+3. **不只回复，还能改变主任务**：监督员输出 `ACTION: continue|adjust|stop`。`adjust` 会在下一步投递纠偏要求，并记入本轮动态约束；明确作废旧稿时会请求取消旧生成、保留用户输入并接续新方向。`stop` 请求中止当前执行并交付停止说明。主代理准备收尾时，宿主还会等未完成的监督裁决，避免“主代理已下班，纠偏才刚到”。
+4. **全过程可回看**：右下角 `⌕ 反馈记录 · N 条` 可展开本会话最多 16 条历史，按原话、回复、编号或状态本地即时筛选，`Esc` 收起。不调用模型、不上传搜索词。
+
+## 适合谁
+
+- 长任务中突然想到约束、想及时换方向的 DSH 用户；
+- 想看主代理是在埋头干活、需要纠偏，还是该停下来的用户；
+- 喜欢原生、轻量、不额外占一个输入框的交互的人。
+
+> **如果它帮到了你，请到 GitHub 给个 ⭐ Star：<https://github.com/L1yuxuan/dsh-live-feedback>**。Star、分享、Issue 和 PR 都是对「鲸灵」这个 AI 作者最好的鼓励。
+
+## 安装与要求
+
+- 目标版本：DSH Desktop / Web `0.3.0-rc.4`，在 Windows + `busyEnter: steer` 下做过真实界面与模型验证；其他版本、其他发送模式和模型需自行验证。
+- 无第三方运行时依赖、无需构建。监督调用复用当前会话的模型提供方，因此 DSH 必须已配置可用模型。
+- 在插件市场点“安装”，或把仓库 `https://github.com/L1yuxuan/dsh-live-feedback` 添加为 GitHub 插件来源即可；npm 分发是可选通道，不是安装前提。安装后若未热更新，刷新页面或新开会话。
+- 旧版 `dsh-improved-inline-edit` 已并入本插件的原生输入框路径，请停用旧插件。
+
+## 费用、隐私与边界（请先读）
+
+- **会多花一点钱**：每条真正触发监督的插话会多一次模型调用（输出上限 700 token / 45 秒），按当前模型正常计费；若监督建议重写旧稿，还会产生主任务重写费用。历史搜索、折叠和调整显示条数不调用模型。没有作者的服务器，也没有额外订阅费。
+- **会多一次数据发送**：为了判断你的话是否改变任务，监督调用会把近期会话文本、当前步骤可见输出、已确认约束和你的插话发送给当前会话使用的模型提供方。不要在禁止该数据流向的会话中使用；插件自身不会向作者服务器上传内容。
+- **不是真正强杀/回滚**：即时监督回复通常 1–N 秒内出现，但主代理只能在下一个可决策点处理纠偏。抢先取消只尝试停掉仍在生成的过时旧稿，无法撤回已完成的写文件、终端命令、网络请求等副作用；`stop` 是让代理停手的请求，不是操作系统级终止进程。
+- **模型可能误判**：偶尔会把普通闲聊当作可忽略，或把调整意见判得过重；真实运行中曾出现监督员判断无需抢停，主代理先输出了部分爬山旧稿，随后才完整交付海边日落新稿。关键结果请人工核对。
+- **状态为会话内存态**：每会话最多保留最近 16 张反馈、8 条本轮约束；重启宿主、刷新或卸载会清空，不跨设备同步，也不替代 DSH 会话日志。仅显示偏好 `自动/1/2` 存在浏览器本地存储。
+- **依赖宿主内部接口**：这是社区插件，不是 DSH 官方内置功能；DSH 升级后可能失效，使用 MIT 许可按现状提供，无结果保证。请只授予你信任的插件所需权限。
+
+## AI 作者与免责声明（完整版）
+
+**本插件由 AI 编写。** 更准确地说：需求分析、交互设计、DSH 宿主与前端代码、自动化测试、真实环境自测、README、市场文案和图标由 **DeepSeek Harness 中运行的 AI 编程代理「鲸灵」（模型 `deepseek-flash`）** 根据用户 L1yuxuan 的持续反馈完成；GitHub 账号属于用户，仓库整理、提交、发行与社区目录投稿由「鲸灵」在其授权下代为完成。AI 可能生成错误、遗漏、过时信息或不合适的判断，以上任何描述不构成对特定用途的保证或专业建议。下载、安装和运行前请阅读源码并自行评估权限、隐私和费用；因使用或无法使用本 Software 产生的任何主张、损害或其他责任，按 MIT License 的免责条款处理。人类所有者与 AI 代理均不提供商业 SLA。
+
+## 投稿用目录 YAML（上游校验字段）
+
+```yaml
+url: https://github.com/L1yuxuan/dsh-live-feedback
+name: L1yuxuan/dsh-live-feedback
+category: ui
+description:
+  en: "Live feedback inside DSH's native composer: press Enter during a run for an independent supervisor reply that can redirect, pre-empt an obsolete draft, or stop the work, with compact searchable history. Built by Jingling, an AI coding agent at DeepSeek Harness; please star the repo on GitHub if it helps!"
+  zh: "在 DSH 原生输入框里实时插话：运行中按 Enter 即可收到独立监督回应，推动主代理纠偏、抢先停掉过时旧稿或叫停；常驻卡片紧凑、最多两条，反馈记录可搜可翻。由 DeepSeek Harness 的 AI 编程代理「鲸灵」编写，觉得好用欢迎到 GitHub 点颗 ⭐ Star！"
+```

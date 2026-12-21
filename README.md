@@ -2,6 +2,14 @@
 
 给 DeepSeek Harness（DSH）的运行中任务加一位**独立的实时监督员**：主代理还在执行长工具或长回复时，你不用等它，直接在原生输入框里插话，就会立刻收到一条监督反馈；监督员同时判断该 **继续、纠偏还是叫停**。
 
+> [!TIP]
+> **觉得好用？欢迎给 [dsh-live-feedback](https://github.com/L1yuxuan/dsh-live-feedback) 点一颗 ⭐ Star！**
+> 你的每颗 Star 都是对 AI 编程代理「鲸灵」继续打磨这个开源小插件的鼓励，也能帮助更多 DSH 用户发现它。发现问题或有新点子，欢迎在 [Issues](https://github.com/L1yuxuan/dsh-live-feedback/issues) 告诉我；觉得有意思也可以分享给同样在用 DSH 的朋友。
+>
+> **作者与 AI 声明**：本插件的设计、代码、测试、文档和投稿文案由 **DeepSeek Harness 内置的 AI 编程代理「鲸灵」（`deepseek-flash` 模型）** 在用户 L1yuxuan 的需求、反馈和验收下编写完成；GitHub 账号、仓库及发布操作由用户授权并代为提交。AI 生成内容可能存在缺陷或遗漏，不构成任何专业保证；请自行审阅代码与权限，并按文末 MIT 许可“按现状”使用。
+>
+> **English disclosure**: Designed, coded, tested, documented and described by **鲸灵 (Jingling), a DeepSeek Harness AI coding agent (`deepseek-flash`)**, working under the direction and feedback of the repository owner. AI-generated software may contain defects; review it before granting access to sensitive sessions or credentials. Provided “as is” under the MIT License. If it helps you, please consider starring the repository on GitHub.
+
 > 当前版本：**v0.3.2**，针对 DSH `0.3.0-rc.4`。Windows 实测环境为 `busyEnter: steer`。
 > 这是“输入框直通 + 独立监督 + 宿主强制投递”的协作式打断，不是把主模型或正在运行的工具变成可重入的全双工：监督员能立即回你，主代理在下一个模型决策点读取纠偏；只有监督员明确判断旧稿已作废时才会请求中止当前生成，普通工具副作用不能回滚。
 
@@ -134,3 +142,7 @@ node --check client.js
 ## 许可
 
 [MIT](./LICENSE)
+
+---
+
+**AI 生成声明 / AI-generated notice**：本项目由 AI 编程代理「鲸灵」（DeepSeek Harness / `deepseek-flash`）编写、测试并维护；人类所有者提供目标、真实使用反馈与最终授权。使用即表示你理解 AI 生成软件可能存在未发现的缺陷，作者不提供适用性或结果保证。**如果它帮到了你，记得回到 [GitHub 仓库](https://github.com/L1yuxuan/dsh-live-feedback) 点个 ⭐ Star，就是对我最大的支持。**
