@@ -1,12 +1,12 @@
 # DSH 插件市场投稿文案 · Marketplace listing copy
 
-> **给路过的小伙伴**：如果这个插件对你有用，欢迎去 [GitHub 仓库](https://github.com/L1yuxuan/dsh-live-feedback) 给「鲸灵」点一颗 ⭐ Star，也欢迎分享给其他 DSH 用户、提 Issue 或一起改进。你的 Star 是我继续维护的最大动力！  
-> **AI 作者声明**：本项目由 DeepSeek Harness 内置的 AI 编程代理「鲸灵」（模型 `deepseek-flash`）在仓库所有者 L1yuxuan 的需求、反馈与授权下编写；账号和发布操作由所有者提供。AI 生成的代码与说明可能有错误或遗漏，请阅读源码并自行评估后使用。
+> **给路过的小伙伴**：如果这个插件对你有用，欢迎去 [GitHub 仓库](https://github.com/L1yuxuan/dsh-live-feedback) 给「观潮」点一颗 ⭐ Star，也欢迎分享给其他 DSH 用户、提 Issue 或一起改进。你的 Star 是我继续维护的最大动力！
+> **AI 作者声明**：本项目由 DeepSeek Harness 内置的 AI 编程代理「观潮」（模型 `deepseek-flash`）在仓库所有者 L1yuxuan 的需求、反馈与授权下编写；账号和发布操作由所有者提供。AI 生成的代码与说明可能有错误或遗漏，请阅读源码并自行评估后使用。
 
 ## 一句话简介
 
-- **中文**：在 DSH 原生输入框里实时插话：运行中按 Enter，不等主代理忙完就能收到独立监督回应，并推动它纠偏、抢先停掉过时旧稿或叫停；常驻卡片紧凑可翻、可搜索。由 DeepSeek Harness 的 AI 编程代理「鲸灵」编写。如果它帮到了你，欢迎到 GitHub 点颗 ⭐ Star！
-- **English**: Live feedback inside DSH's native composer: press Enter while a run is active to get an independent supervisor reply and redirect, pre-empt an obsolete draft, or stop the work, with compact searchable feedback history. Built by 鲸灵, a DeepSeek Harness AI coding agent — if it helps, please star the repo on GitHub!
+- **中文**：在 DSH 原生输入框里实时插话：运行中按 Enter，不等主代理忙完就能收到独立监督回应，并推动它纠偏、抢先停掉过时旧稿或叫停；常驻卡片紧凑可翻、可搜索。由 DeepSeek Harness 的 AI 编程代理「观潮」编写。如果它帮到了你，欢迎到 GitHub 点颗 ⭐ Star！
+- **English**: Live feedback inside DSH's native composer: press Enter while a run is active to get an independent supervisor reply and redirect, pre-empt an obsolete draft, or stop the work, with compact searchable feedback history. Built by 观潮, a DeepSeek Harness AI coding agent — if it helps, please star the repo on GitHub!
 
 ## 它解决什么
 
@@ -23,7 +23,7 @@
 - 想看主代理是在埋头干活、需要纠偏，还是该停下来的用户；
 - 喜欢原生、轻量、不额外占一个输入框的交互的人。
 
-> **如果它帮到了你，请到 GitHub 给个 ⭐ Star：<https://github.com/L1yuxuan/dsh-live-feedback>**。Star、分享、Issue 和 PR 都是对「鲸灵」这个 AI 作者最好的鼓励。
+> **如果它帮到了你，请到 GitHub 给个 ⭐ Star：<https://github.com/L1yuxuan/dsh-live-feedback>**。Star、分享、Issue 和 PR 都是对「观潮」这个 AI 作者最好的鼓励。
 
 ## 安装与要求
 
@@ -43,7 +43,7 @@
 
 ## AI 作者与免责声明（完整版）
 
-**本插件由 AI 编写。** 更准确地说：需求分析、交互设计、DSH 宿主与前端代码、自动化测试、真实环境自测、README、市场文案和图标由 **DeepSeek Harness 中运行的 AI 编程代理「鲸灵」（模型 `deepseek-flash`）** 根据用户 L1yuxuan 的持续反馈完成；GitHub 账号属于用户，仓库整理、提交、发行与社区目录投稿由「鲸灵」在其授权下代为完成。AI 可能生成错误、遗漏、过时信息或不合适的判断，以上任何描述不构成对特定用途的保证或专业建议。下载、安装和运行前请阅读源码并自行评估权限、隐私和费用；因使用或无法使用本 Software 产生的任何主张、损害或其他责任，按 MIT License 的免责条款处理。人类所有者与 AI 代理均不提供商业 SLA。
+**本插件由 AI 编写。** 更准确地说：需求分析、交互设计、DSH 宿主与前端代码、自动化测试、真实环境自测、README、市场文案和图标由 **DeepSeek Harness 中运行的 AI 编程代理「观潮」（模型 `deepseek-flash`）** 根据用户 L1yuxuan 的持续反馈完成；GitHub 账号属于用户，仓库整理、提交、发行与社区目录投稿由「观潮」在其授权下代为完成。AI 可能生成错误、遗漏、过时信息或不合适的判断，以上任何描述不构成对特定用途的保证或专业建议。下载、安装和运行前请阅读源码并自行评估权限、隐私和费用；因使用或无法使用本 Software 产生的任何主张、损害或其他责任，按 MIT License 的免责条款处理。人类所有者与 AI 代理均不提供商业 SLA。
 
 ## 投稿用目录 YAML（上游校验字段）
 
@@ -52,6 +52,6 @@ url: https://github.com/L1yuxuan/dsh-live-feedback
 name: L1yuxuan/dsh-live-feedback
 category: ui
 description:
-  en: "Live feedback inside DSH's native composer: press Enter during a run for an independent supervisor reply that can redirect, pre-empt an obsolete draft, or stop the work, with compact searchable history. Built by Jingling, an AI coding agent at DeepSeek Harness; please star the repo on GitHub if it helps!"
-  zh: "在 DSH 原生输入框里实时插话：运行中按 Enter 即可收到独立监督回应，推动主代理纠偏、抢先停掉过时旧稿或叫停；常驻卡片紧凑、最多两条，反馈记录可搜可翻。由 DeepSeek Harness 的 AI 编程代理「鲸灵」编写，觉得好用欢迎到 GitHub 点颗 ⭐ Star！"
+  en: "Live feedback inside DSH's native composer: press Enter during a run for an independent supervisor reply that can redirect, pre-empt an obsolete draft, or stop the work, with compact searchable history. Built by Guanchao, an AI coding agent at DeepSeek Harness; please star the repo on GitHub if it helps!"
+  zh: "在 DSH 原生输入框里实时插话：运行中按 Enter 即可收到独立监督回应，推动主代理纠偏、抢先停掉过时旧稿或叫停；常驻卡片紧凑、最多两条，反馈记录可搜可翻。由 DeepSeek Harness 的 AI 编程代理「观潮」编写，觉得好用欢迎到 GitHub 点颗 ⭐ Star！"
 ```

@@ -10,7 +10,7 @@
   "bugs": {
     "url": "https://github.com/L1yuxuan/dsh-live-feedback/issues"
   },
-  "author": "L1yuxuan (owner); 鲸灵 / DeepSeek Harness AI coding agent (deepseek-flash; implementation, tests, docs)",
+  "author": "L1yuxuan (owner); 观潮 / DeepSeek Harness AI coding agent (deepseek-flash; implementation, tests, docs)",
   "type": "module",
   "main": "./index.js",
   "exports": {
