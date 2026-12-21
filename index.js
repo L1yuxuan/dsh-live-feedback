@@ -12,7 +12,7 @@
 import { randomUUID } from 'node:crypto'
 
 export const name = 'dsh-live-feedback'
-export const version = '0.3.2'
+export const version = '0.3.3'
 export const inject = ['webServer', 'agents']
 
 const VERSION = version
@@ -21,7 +21,6 @@ const OWN_PREFIX = '[实时反馈·用户插话] '
 const DIRECTIVE_PREFIX = '[实时反馈·监督建议] '
 const OLD_INLINE_PREFIX = '【修改要求｜请基于当前任务继续执行，不要改变任务目标】'
 const SUPERVISOR_TIMEOUT_MS = 45000
-const MAX_FEEDBACK = 16
 const MAX_CONSTRAINTS = 8
 const MAX_CONSTRAINT_CHARS = 4000
 const CONSTRAINT_SECTION = 'dsh-live-feedback:active-constraints'
@@ -503,12 +502,6 @@ export function apply(ctx) {
     }
     state.feedback.push(feedback)
     state.byMessage.set(messageId, feedback)
-    if (state.feedback.length > MAX_FEEDBACK) {
-      const removed = state.feedback.splice(0, state.feedback.length - MAX_FEEDBACK)
-      for (const item of removed) {
-        for (const id of item.messageIds || [item.messageId]) state.byMessage.delete(id)
-      }
-    }
     state.controllers.add(controller)
     state.rev += 1
     diag.started += 1

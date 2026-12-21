@@ -130,7 +130,25 @@ test('package version, runtime export and /health advertise the same release', a
   assert.equal(version, manifest.version)
   const env = harness(() => 'ACTION: continue\n收到。')
   assert.equal((await env.health()).version, version)
-  assert.equal((await env.health()).version, '0.3.2')
+  assert.equal((await env.health()).version, '0.3.3')
+  env.dispose()
+})
+
+test('keeps every feedback record and its deduplication key for the whole session', async () => {
+  const env = harness(() => 'ACTION: continue\n收到。')
+  for (let i = 1; i <= 24; i++) env.agent.steer(userMessage('all-' + i, '第 ' + i + ' 条插话'))
+  await waitFor(async () => (await env.health()).completed === 24)
+  const state = await env.state()
+  assert.equal(state.feedback.length, 24)
+  assert.deepEqual(state.feedback.map((item) => item.id), Array.from({ length: 24 }, (_, i) => 'lf-' + (i + 1)))
+  assert.equal(state.feedback[0].text, '第 1 条插话')
+  assert.equal(state.feedback[23].text, '第 24 条插话')
+  // An old record still participates in idempotency: replaying its inbox id
+  // must not create another card after later messages have arrived.
+  env.agent.steer(userMessage('all-1', '第 1 条插话'))
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  assert.equal((await env.health()).started, 24)
+  assert.equal((await env.state()).feedback.length, 24)
   env.dispose()
 })
 

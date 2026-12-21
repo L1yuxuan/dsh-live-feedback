@@ -49,6 +49,13 @@
         '.lf-history-btn{display:inline-flex;align-items:center;gap:5px;cursor:pointer;border:1px solid rgba(125,166,255,.26);border-radius:999px;padding:3px 11px;background:rgba(24,36,60,.72);color:#b9d2f4;font:inherit;font-size:11.5px;line-height:18px;transition:background .15s ease,border-color .15s ease}',
         '.lf-history-btn:hover,.lf-history-btn[aria-expanded="true"]{background:rgba(41,64,104,.86);border-color:rgba(125,211,252,.48);color:#e0f2ff}',
         '.lf-history-btn .lf-count{color:#7dd3fc;font-weight:650}',
+        '.lf-toggle-btn{display:inline-flex;align-items:center;gap:4px;cursor:pointer;border:1px solid rgba(125,166,255,.2);border-radius:999px;padding:3px 10px;background:rgba(22,32,53,.58);color:#a9c5e8;font:inherit;font-size:11.5px;line-height:18px;transition:background .15s ease,color .15s ease}',
+        '.lf-toggle-btn:hover{background:rgba(41,64,104,.86);color:#e0f2ff}',
+        '.lf-mini{align-self:flex-start;padding:2px 2px 0}',
+        '.lf-mini-btn{display:inline-flex;align-items:center;gap:5px;cursor:pointer;border:1px solid rgba(125,166,255,.2);border-radius:999px;padding:2px 9px;background:rgba(22,32,53,.52);color:#a9c5e8;font:inherit;font-size:11.5px;line-height:18px;transition:background .15s ease,color .15s ease}',
+        '.lf-mini-btn:hover{background:rgba(41,64,104,.86);border-color:rgba(125,211,252,.38);color:#e0f2ff}',
+        '.lf-mini-count{color:#7dd3fc;font-weight:650}',
+        '.lf-mini-caret{opacity:.72}',
         '.lf-history-panel{border:1px solid rgba(125,166,255,.24);border-radius:13px;padding:9px;background:rgba(13,21,37,.82);box-shadow:0 8px 24px rgba(2,8,23,.22)}',
         '.lf-history-head{display:flex;align-items:center;gap:7px;margin-bottom:6px}',
         '.lf-history-search{flex:1;min-width:0;border:1px solid rgba(125,166,255,.25);border-radius:8px;padding:5px 9px;outline:none;background:rgba(19,30,51,.9);color:#e7edf8;font:inherit;font-size:12.5px;line-height:20px}',
@@ -97,6 +104,9 @@
         var queryState = React.useState('')
         var query = queryState[0]
         var setQuery = queryState[1]
+        var collapsedState = React.useState(false)
+        var collapsed = collapsedState[0]
+        var setCollapsed = collapsedState[1]
         var choiceState = React.useState(readLimitChoice)
         var limitChoice = choiceState[0]
         var setLimitChoice = choiceState[1]
@@ -134,6 +144,7 @@
         React.useEffect(function () {
           setHistoryOpen(false)
           setQuery('')
+          setCollapsed(false)
         }, [sid])
 
         React.useEffect(function () {
@@ -198,6 +209,21 @@
           return searchTerms.every(function (term) { return haystack.indexOf(term) !== -1 })
         }).map(makeCard)
 
+        if (collapsed) {
+          return h('div', { className: 'lf-shell lf-mini' },
+            h('button', {
+              type: 'button', className: 'lf-mini-btn', 'aria-expanded': 'false',
+              title: '展开实时反馈（' + feedback.length + ' 条记录，不丢失）',
+              onClick: function () { setCollapsed(false) }
+            },
+              h('span', { className: 'lf-spark' }, '✦'),
+              h('span', null, '实时反馈'),
+              feedback.length ? h('span', { className: 'lf-mini-count' }, feedback.length) : null,
+              h('span', { className: 'lf-mini-caret' }, '▸')
+            )
+          )
+        }
+
         return h('div', { className: 'lf-shell' },
           historyOpen
             ? h('div', { className: 'lf-history-panel', role: 'region', 'aria-label': '实时反馈记录' },
@@ -230,6 +256,11 @@
               h('span', null, '原生排队')
             ) : null,
             h('div', { className: 'lf-actions' },
+              feedback.length ? h('button', {
+                type: 'button', className: 'lf-toggle-btn',
+                title: '折叠实时反馈，只留一个小图标；记录仍会保留',
+                onClick: function () { setCollapsed(true); setHistoryOpen(false) }
+              }, '▾ 收起') : null,
               h('div', { className: 'lf-limit', role: 'group', 'aria-label': '常驻实时卡片显示数量', title: '常驻卡片数量（最多 2 条）。自动：窗口高度小于 ' + COMPACT_HEIGHT + 'px 时显示 1 条，否则 2 条；手动选择会被记住。' },
                 h('button', { type: 'button', className: 'lf-limit-btn', 'aria-pressed': limitChoice === null ? 'true' : 'false', title: '按当前窗口高度自动适配（目前 ' + autoLimit + ' 条）', onClick: function () { chooseLimit(null) } }, '自动·' + autoLimit),
                 h('button', { type: 'button', className: 'lf-limit-btn', 'aria-pressed': limitChoice === 1 ? 'true' : 'false', title: '始终只常驻显示最新的 1 条', onClick: function () { chooseLimit(1) } }, '1'),
@@ -237,8 +268,11 @@
               ),
               feedback.length ? h('button', {
                 type: 'button', className: 'lf-history-btn', 'aria-expanded': historyOpen ? 'true' : 'false',
-                title: historyOpen ? '收起反馈记录，回到常驻的 ' + visibleLimit + ' 条实时卡片' : '打开全部反馈记录，可以滚动翻阅和搜索',
-                onClick: function () { setHistoryOpen(function (open) { return !open }) }
+                title: historyOpen ? '收起反馈记录，回到常驻实时卡片' : '打开全部反馈记录，可以滚动翻阅和搜索',
+                onClick: function () {
+                  if (historyOpen) setHistoryOpen(false)
+                  else { setCollapsed(false); setHistoryOpen(true) }
+                }
               },
                 h('span', null, historyOpen ? '收起记录' : '⌕ 反馈记录'),
                 h('span', { className: 'lf-count' }, feedback.length + ' 条')

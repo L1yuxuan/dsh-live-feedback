@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.3 — 2026-12-21
+
+### Added — fold it out of the way
+
+- When feedback is showing, a `▾ 收起` control now folds the whole live feedback area to one small `✦ 实时反馈 N ▸` pill above the native composer. Clicking the pill restores the cards/controls/history unchanged. Collapsing is display-only: native typing, Enter supervision and retained records keep working. Opening feedback records expands the UI again.
+- `Ctrl/Cmd+Enter`, normal idle sending, drafts and attachments remain untouched. The adaptive `自动·N｜1｜2` control and searchable record list are unchanged.
+
+### Changed — keep every feedback record in this session
+
+- Removed the per-session feedback eviction limit. Earlier releases deliberately capped the in-memory list (development builds 8, later published source 16) to keep the plugin small; the live HMR instance kept showing the older cap at 8 records while serial numbers continued rising. That explained “#35 but only 8 records”. Stable `#N` is a submission serial; `N 条` is the number currently retained. Existing evicted records cannot be recovered from memory.
+- v0.3.3 now keeps all feedback records and their deduplication keys for the lifetime of the host process, so the count grows with every accepted interjection and never wraps or stays pinned at a cap. Records are still in-memory only and are cleared by a host/plugin restart; memory and the local `/state` polling payload now grow linearly with the number of interjections. Constraint storage is still capped separately at 8 current-turn constraints.
+
+### Verified
+
+- Syntax checks pass; all 14 host tests pass, including a new regression that submits 24 interjections, asserts that all 24 ordered IDs/texts are retained, and confirms deduplication still rejects a replay of the oldest one.
+- Live DSH hot-reload verified the fold control: expanded cards collapsed to the single pill and the native composer remained empty and usable. Backend reload of the all-retained policy still needs final installed-runtime verification after release.
+
 ## 0.3.2 — 2026-12-21
 
 ### Fixed — release audit found a stale version and dead code
