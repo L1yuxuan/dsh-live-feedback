@@ -19,10 +19,29 @@
       var h = React.createElement
       var LABELS = { continue: '继续执行', adjust: '已纠偏', stop: '已叫停旧方向' }
       var COLORS = { continue: '#7dd3fc', adjust: '#fbbf24', stop: '#fb7185' }
+      // No countdown, no manual dismissal, no hunting by scroll. The live
+      // window is exactly two cards, newest first: each new interjection
+      // immediately takes the top slot and pushes the oldest card out into
+      // the reopenable history fold.
+      var VISIBLE_LIMIT = 2
       var CSS = [
         '.lf-shell{display:flex;flex-direction:column;gap:8px;padding:6px 2px 2px;color:#e7edf8;font-family:inherit;font-size:13px;line-height:1.55;box-sizing:border-box}',
         '.lf-shell *{box-sizing:border-box}',
-        '.lf-feed{display:flex;flex-direction:column;gap:8px;max-height:300px;overflow-y:auto;padding-right:2px}',
+        '.lf-feed{display:flex;flex-direction:column;gap:8px;padding-right:2px}',
+        '.lf-footer{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}',
+        '.lf-history-btn{display:inline-flex;align-items:center;gap:5px;cursor:pointer;border:1px solid rgba(125,166,255,.26);border-radius:999px;padding:3px 11px;background:rgba(24,36,60,.72);color:#b9d2f4;font:inherit;font-size:11.5px;line-height:18px;transition:background .15s ease,border-color .15s ease}',
+        '.lf-history-btn:hover,.lf-history-btn[aria-expanded="true"]{background:rgba(41,64,104,.86);border-color:rgba(125,211,252,.48);color:#e0f2ff}',
+        '.lf-history-btn .lf-count{color:#7dd3fc;font-weight:650}',
+        '.lf-history-panel{border:1px solid rgba(125,166,255,.24);border-radius:13px;padding:9px;background:rgba(13,21,37,.82);box-shadow:0 8px 24px rgba(2,8,23,.22)}',
+        '.lf-history-head{display:flex;align-items:center;gap:7px;margin-bottom:6px}',
+        '.lf-history-search{flex:1;min-width:0;border:1px solid rgba(125,166,255,.25);border-radius:8px;padding:5px 9px;outline:none;background:rgba(19,30,51,.9);color:#e7edf8;font:inherit;font-size:12.5px;line-height:20px}',
+        '.lf-history-search::placeholder{color:#7187a6}',
+        '.lf-history-search:focus{border-color:rgba(125,211,252,.58);box-shadow:0 0 0 2px rgba(56,189,248,.1)}',
+        '.lf-clear{border:0;border-radius:7px;padding:3px 7px;background:rgba(125,166,255,.11);color:#a9c5e8;font:inherit;font-size:11.5px;cursor:pointer}',
+        '.lf-clear:hover{background:rgba(125,166,255,.2);color:#e7edf8}',
+        '.lf-history-meta{display:flex;justify-content:space-between;gap:8px;color:#8198b8;font-size:11px;line-height:18px;padding:0 2px 6px}',
+        '.lf-history-list{display:flex;flex-direction:column;gap:8px;max-height:308px;overflow-y:auto;padding:1px 2px 1px 0;overscroll-behavior:contain}',
+        '.lf-empty{padding:18px 8px;text-align:center;color:#8fa3bf;font-size:12px}',
         '.lf-hint{display:inline-flex;align-items:center;align-self:flex-start;gap:6px;padding:3px 10px;border-radius:999px;border:1px solid rgba(125,183,255,.2);background:rgba(22,32,53,.58);color:#9fb7d8;font-size:11.5px;line-height:18px;user-select:none}',
         '.lf-hint b{font-weight:650;color:#bfdcff;letter-spacing:.02em}',
         '.lf-hint .lf-spark{color:#7dd3fc}',
@@ -55,6 +74,12 @@
         var snapState = React.useState({ feedback: [], running: false })
         var snap = snapState[0]
         var setSnap = snapState[1]
+        var historyOpenState = React.useState(false)
+        var historyOpen = historyOpenState[0]
+        var setHistoryOpen = historyOpenState[1]
+        var queryState = React.useState('')
+        var query = queryState[0]
+        var setQuery = queryState[1]
 
         React.useEffect(function () {
           if (typeof document === 'undefined') return
@@ -83,29 +108,38 @@
           return function () { stopped = true; clearTimeout(timer) }
         }, [sid])
 
+        React.useEffect(function () {
+          setHistoryOpen(false)
+          setQuery('')
+        }, [sid])
+
         if (!sid) return null
         var running = propRunning || !!snap.running
-        var now = Date.now()
-        var feedback = (snap.feedback || []).filter(function (item) {
-          if (item.phase === 'thinking' || item.phase === 'replying') return true
-          return !item.finishedAt || now - item.finishedAt < 15000
-        }).slice(-3)
+        // Cards keep their stable submission number (#n). The live window is
+        // the newest two, displayed newest-first; older cards never expire,
+        // they simply move into auto-folded history where they can be reopened.
+        var feedback = snap.feedback || []
         if (!running && feedback.length === 0) return null
-
-        var cards = feedback.map(function (item) {
+        var visibleCards = feedback.slice(-VISIBLE_LIMIT).reverse()
+        function orderOf(item) {
+          var found = /^lf-(\d+)$/.exec(String(item.id || ''))
+          return found ? ' #' + found[1] : ''
+        }
+        function makeCard(item) {
           var phase = item.phase
-          var label = phase === 'done' ? (LABELS[item.action] || '已反馈') : phase === 'error' ? '反馈失败' : phase === 'replying' ? '即时回应' : '正在分析'
+          var label = phase === 'done' ? (item.action === 'adjust' && item.interrupted ? '已纠偏 · 已停旧稿' : (LABELS[item.action] || '已反馈')) : phase === 'error' ? '反馈失败' : phase === 'replying' ? '即时回应' : '正在分析'
           var color = phase === 'done' ? (COLORS[item.action] || '#86efac') : phase === 'error' ? '#fb7185' : '#7dd3fc'
           var note = ''
           if (phase === 'done') {
             if (item.action === 'stop') note = item.cancelled ? '已请求中止当前执行，并让主代理先处理你的最新要求。' : '主代理已不在执行中；这条反馈保留在当前会话。'
-            else if (item.action === 'adjust') note = item.delivered ? '已立即反馈；纠偏建议会送到主代理的下一个决策点。' : '已立即反馈；建议未能送达主代理。'
+            else if (item.action === 'adjust') note = !item.delivered ? '已立即反馈；建议未能送达主代理。' : item.interrupted ? '已请求停止旧的生成并保留纠偏要求；修正后的结果将接续交付。' : '已立即反馈；纠偏要求会在下一步合入，并继续约束本轮决策。'
             else note = '已立即反馈；没有额外打断，原任务继续。'
+            if (item.delivered) note += ' 若与更早的纠偏冲突，以你最新一条为准。'
           }
           return h('div', { key: item.id, className: 'lf-card lf-' + phase },
             h('div', { className: 'lf-top' },
               h('span', { className: 'lf-dot' }),
-              h('span', { className: 'lf-title' }, '实时反馈'),
+              h('span', { className: 'lf-title' }, '实时反馈' + orderOf(item)),
               h('span', { className: 'lf-badge', style: { color: color } }, label)
             ),
             h('div', { className: 'lf-quote' }, '你：' + item.text),
@@ -115,19 +149,56 @@
             phase === 'error' ? h('div', { className: 'lf-error-text' }, item.error || '监督调用失败') : null,
             note ? h('div', { className: 'lf-note' }, note) : null
           )
-        })
+        }
+        var cards = visibleCards.map(makeCard)
+        var searchTerms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+        var filteredCards = feedback.slice().reverse().filter(function (item) {
+          if (!searchTerms.length) return true
+          var status = item.phase === 'done' ? (LABELS[item.action] || '') : item.phase === 'error' ? '反馈失败' : '正在分析 即时回应'
+          var haystack = ['实时反馈' + orderOf(item), status, item.text || '', item.reply || '', item.error || ''].join('\n').toLowerCase()
+          return searchTerms.every(function (term) { return haystack.indexOf(term) !== -1 })
+        }).map(makeCard)
 
         return h('div', { className: 'lf-shell' },
-          cards.length ? h('div', { className: 'lf-feed' }, cards) : null,
-          running ? h('div', { className: 'lf-hint', title: '直接使用下方 DSH 原生输入框。运行时 Enter 发送即时反馈，Ctrl+Enter 保留原生排队模式。' },
-            h('span', { className: 'lf-spark' }, '✦'),
-            h('b', null, '实时反馈已接管'),
-            h('kbd', null, 'Enter'),
-            h('span', null, '即时插话'),
-            h('span', { className: 'lf-sep' }, '·'),
-            h('kbd', null, 'Ctrl+Enter'),
-            h('span', null, '原生排队')
-          ) : null
+          historyOpen
+            ? h('div', { className: 'lf-history-panel', role: 'region', 'aria-label': '实时反馈记录' },
+                h('div', { className: 'lf-history-head' },
+                  h('input', {
+                    className: 'lf-history-search', type: 'search', value: query, autoFocus: true,
+                    placeholder: '搜索原话、监督回复或编号…', 'aria-label': '搜索反馈记录',
+                    onChange: function (event) { setQuery(event.target.value) },
+                    onKeyDown: function (event) { if (event.key === 'Escape') { event.preventDefault(); setHistoryOpen(false) } }
+                  }),
+                  query ? h('button', { type: 'button', className: 'lf-clear', title: '清空搜索', onClick: function () { setQuery('') } }, '清空') : null
+                ),
+                h('div', { className: 'lf-history-meta' },
+                  h('span', null, searchTerms.length ? '找到 ' + filteredCards.length + ' 条，共 ' + feedback.length + ' 条' : '本会话共 ' + feedback.length + ' 条反馈'),
+                  h('span', null, '最新的在最上面')
+                ),
+                filteredCards.length
+                  ? h('div', { className: 'lf-history-list' }, filteredCards)
+                  : h('div', { className: 'lf-empty' }, '没有找到匹配的反馈。换个关键词试试，或清空搜索。')
+              )
+            : cards.length ? h('div', { className: 'lf-feed' }, cards) : null,
+          h('div', { className: 'lf-footer' },
+            running ? h('div', { className: 'lf-hint', title: '直接使用下方 DSH 原生输入框。运行时 Enter 发送即时反馈，Ctrl+Enter 保留原生排队模式。' },
+              h('span', { className: 'lf-spark' }, '✦'),
+              h('b', null, '实时反馈已接管'),
+              h('kbd', null, 'Enter'),
+              h('span', null, '即时插话'),
+              h('span', { className: 'lf-sep' }, '·'),
+              h('kbd', null, 'Ctrl+Enter'),
+              h('span', null, '原生排队')
+            ) : null,
+            feedback.length ? h('button', {
+              type: 'button', className: 'lf-history-btn', 'aria-expanded': historyOpen ? 'true' : 'false',
+              title: historyOpen ? '收起反馈记录，回到最新两条' : '打开全部反馈记录，可以滚动翻阅和搜索',
+              onClick: function () { setHistoryOpen(function (open) { return !open }) }
+            },
+              h('span', null, historyOpen ? '收起记录' : '⌕ 反馈记录'),
+              h('span', { className: 'lf-count' }, feedback.length + ' 条')
+            ) : null
+          )
         )
       }
 

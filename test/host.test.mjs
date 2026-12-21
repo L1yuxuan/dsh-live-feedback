@@ -11,13 +11,19 @@ function userMessage(id, text, source = { kind: 'user' }) {
 function harness(replyFor) {
   const handlers = new Map()
   const services = { agents: { get: (id) => env.agentById.get(id) } }
-  const env = { handlers, llmCalls: [], route: null, agentById: new Map() }
+  const env = { handlers, llmCalls: [], route: null, agentById: new Map(), promptSections: [], dispose() {} }
+  services.systemPrompt = {
+    section(config) {
+      env.promptSections.push(config)
+      return () => { config.retired = true }
+    },
+  }
   services.llm = {
     stream(request) {
       env.llmCalls.push(request)
       const raw = replyFor(request, env.llmCalls.length)
       return (async function* () {
-        const pieces = Array.isArray(raw) ? raw : [raw]
+        const pieces = Array.isArray(await raw) ? await raw : [await raw]
         for (const piece of pieces) {
           if (piece instanceof Error) throw piece
           if (typeof piece === 'object' && piece && piece.type) yield piece
@@ -42,7 +48,13 @@ function harness(replyFor) {
       handlers.set(event, set)
       return () => set.delete(fn)
     },
-    effect(fn) { const off = fn(); env.dispose = off },
+    effect(fn) {
+      const off = fn()
+      if (typeof off === 'function') {
+        const previous = env.dispose
+        env.dispose = () => { previous(); off() }
+      }
+    },
   }
   apply(ctx)
 
@@ -52,8 +64,10 @@ function harness(replyFor) {
       this.status = 'running'
       this.inbox = { nextStep: [], nextTurn: [] }
       this.model = { current: () => ({ provider: 'test-provider', model: 'test-model' }) }
+      this.ctx = { systemPrompt: services.systemPrompt }
       this.session = { snapshotEvents: () => [] }
       this.cancelCalls = []
+      this.cancelArgs = []
       this.steers = []
       this.followups = []
       env.agentById.set(id, this)
@@ -61,12 +75,18 @@ function harness(replyFor) {
     emit(message) {
       for (const fn of handlers.get('agent/inbox/inserted') || []) fn({ agent: this, message })
     }
+    emitClaimed(message, turn) {
+      for (const fn of handlers.get('agent/inbox/claimed') || []) fn({ agent: this, message, turn })
+    }
+    stopping() {
+      return Promise.all([...(handlers.get('agent/turn-stopping') || [])].map((fn) => fn({ agent: this })))
+    }
     // Mirror the order in DSH's ReactLoopInbox: splice into the projection
     // first, then publish agent/inbox/inserted.
     steer(message) { this.inbox.nextStep.push(message); this.steers.push(message); this.emit(message) }
     followup(message) { this.inbox.nextTurn.push(message); this.followups.push(message); this.emit(message) }
     inject(message, lane = 'nextTurn') { this.inbox[lane === 'nextStep' ? 'nextStep' : 'nextTurn'].push(message); this.emit(message) }
-    cancel(options) { this.cancelCalls.push(options) }
+    cancel(options, settings) { this.cancelCalls.push(options); this.cancelArgs.push([options, settings]) }
   }
   env.agent = new FakeAgent('session-test')
   env.agentById.set(env.agent.id, env.agent)
@@ -88,7 +108,6 @@ function harness(replyFor) {
     )
     return JSON.parse(body)
   }
-  env.dispose = () => {}
   return env
 }
 
@@ -250,5 +269,172 @@ test('duplicate inbox events are idempotent and supervisor errors do not touch t
   const item = (await env.state()).feedback[0]
   assert.equal(item.phase, 'error')
   assert.match(item.error, /simulated model outage/)
+  env.dispose()
+})
+
+test('adjust + CANCEL: yes pre-empts the obsolete draft, remembers the correction, and retires it on a new turn', async () => {
+  const env = harness(() => 'ACTION: adjust\nCANCEL: yes\n明白，改成海边看日落，不再写爬山。')
+  const original = userMessage('preempt-1', '不要写爬山了，改成去海边看日落，只保留上午和傍晚两项。')
+  env.agent.steer(original)
+
+  await waitFor(async () => (await env.health()).completed === 1)
+  const health = await env.health()
+  assert.equal(health.delivered, 1)
+  assert.equal(health.preempted, 1)
+  assert.equal(health.constraintsRemembered, 1)
+  assert.equal(health.constraintSections, 1)
+  // The old generation is cancelled, but the user's next-step steer survives.
+  assert.deepEqual(env.agent.cancelArgs, [[{ kind: 'user' }, { keepInbox: true }]])
+  assert.equal(env.agent.steers.length, 2)
+  const directive = env.agent.steers[1].content[0].text
+  assert.match(directive, /已请求停止旧的生成/)
+  assert.match(directive, /旧方向在本轮已经作废/)
+  assert.match(directive, /完整、自包含的新版本/)
+  assert.match(directive, /不要写爬山了，改成去海边看日落/)
+
+  let state = await env.state()
+  assert.equal(state.feedback[0].action, 'adjust')
+  assert.equal(state.feedback[0].interruptRequested, true)
+  assert.equal(state.feedback[0].interrupted, true)
+  assert.equal(state.constraints.length, 1)
+  assert.equal(state.constraints[0].id, 'C1')
+  assert.equal(state.supervisorPending, 0)
+  assert.equal(env.promptSections.length, 1)
+  assert.equal(env.promptSections[0].name, 'dsh-live-feedback:active-constraints')
+  assert.equal(env.promptSections[0].order, 9500)
+  assert.equal(env.promptSections[0].interpolate, false)
+  assert.match(env.promptSections[0].text(), /C1：不要写爬山了/)
+  assert.match(env.promptSections[0].text(), /越靠后的条目在冲突时越优先/)
+  assert.match(env.promptSections[0].text(), /以这里及用户更晚的明确要求为准/)
+
+  // A pre-empted steer can reopen as a new turn. Its directive migrates the
+  // dynamic constraint with it instead of losing it at the turn boundary.
+  env.agent.emitClaimed(original, 2)
+  assert.equal(env.promptSections[0].text().includes('C1：不要写爬山了'), true)
+  env.agent.emitClaimed(env.agent.steers[1], 2)
+  state = await env.state()
+  assert.equal(state.constraints.length, 1)
+  assert.equal(state.constraints[0].turn, 2)
+  assert.match(env.promptSections[0].text(), /C1：不要写爬山了/)
+  // Still the same turn: the constraint remains system-level and active.
+  env.agent.emitClaimed(userMessage('same-turn-followup', '上午安排再早一点。'), 2)
+  assert.match(env.promptSections[0].text(), /C1：不要写爬山了/)
+  // A genuinely new user turn retires it; the section's dynamic text is empty.
+  env.agent.emitClaimed(userMessage('brand-new-turn', '我们开始一个完全无关的新任务。'), 3)
+  state = await env.state()
+  assert.equal(state.constraints.length, 0)
+  assert.equal(env.promptSections[0].text(), '')
+  assert.equal((await env.health()).constraintsCleared, 1)
+  env.dispose()
+  assert.equal(env.promptSections[0].retired, true)
+})
+
+test('streamed CANCEL control lines never leak into the visible reply', async () => {
+  const env = harness(() => ['ACTION: adjust\n', 'CAN', 'CEL: ye', 's\n', '**以你最新一条为准**，只保留上午和傍晚。'])
+  env.agent.steer(userMessage('stream-cancel', '取消爬山，改成海边看日落。'))
+  await waitFor(async () => (await env.health()).completed === 1)
+  const item = (await env.state()).feedback[0]
+  assert.equal(item.action, 'adjust')
+  assert.equal(item.interruptRequested, true)
+  assert.equal(item.reply, '**以你最新一条为准**，只保留上午和傍晚。')
+  assert.doesNotMatch(item.reply, /CANCEL|CAN|ye\b/i)
+  assert.equal(env.agent.cancelArgs[0][1].keepInbox, true)
+  env.dispose()
+})
+
+test('turn-stopping awaits an in-flight verdict; adjust steers before release so the turn cannot go idle first', async () => {
+  let release
+  const env = harness((_request, count) => count === 1
+    ? new Promise((resolve) => { release = resolve })
+    : Promise.resolve('ACTION: continue\n收到。'))
+  env.agent.steer(userMessage('closing-race-1', '停止写爬山，改成海边看日落。'))
+  await waitFor(() => env.llmCalls.length === 1)
+  await waitFor(() => typeof release === 'function')
+
+  let settled = false
+  const barrier = env.agent.stopping().then(() => { settled = true })
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.equal(settled, false, 'turn-stopping must wait for the pending supervisor')
+  assert.equal((await env.health()).barrierWaits, 1)
+  assert.equal((await env.state()).supervisorPending, 1)
+
+  release('ACTION: adjust\nCANCEL: yes\n明白，改成海边看日落，以你最新要求为准。')
+  await barrier
+  assert.equal(settled, true)
+  const health = await env.health()
+  assert.equal(health.completed, 1)
+  assert.equal(health.delivered, 1)
+  assert.equal(health.barrierReleases, 1)
+  // At the closing edge generation has already ended, so there is nothing to
+  // abort. The steer directive itself supplies fresh inbox input and keeps
+  // this same turn open for another step.
+  assert.equal(health.preempted, 0)
+  assert.equal(env.agent.cancelCalls.length, 0)
+  assert.equal(env.agent.steers.length, 2)
+  assert.match(env.agent.steers[1].content[0].text, /^\[实时反馈·监督建议\]/)
+  assert.match(env.agent.steers[1].content[0].text, /停止写爬山，改成海边看日落/)
+  const state = await env.state()
+  assert.equal(state.supervisorPending, 0)
+  assert.equal(state.feedback[0].delivered, true)
+  assert.equal(state.feedback[0].interrupted, false)
+  assert.equal(state.constraints[0].text, '停止写爬山，改成海边看日落。')
+  env.dispose()
+})
+
+test('rapid interjections keep separate ordered cards; supervisors run FIFO and later verdict sees earlier constraints', async () => {
+  const resolvers = []
+  const env = harness(() => new Promise((resolve) => { resolvers.push(resolve) }))
+  const first = userMessage('fifo-1', '第一条：改成海边看日落。')
+  const second = userMessage('fifo-2', '第二条：在此基础上再准备两个备选。')
+  env.agent.steer(first)
+  env.agent.steer(second)
+
+  await waitFor(() => resolvers.length === 1)
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  assert.equal(env.llmCalls.length, 1, 'the second supervisor must wait for the first')
+  let state = await env.state()
+  assert.equal(state.feedback.length, 2)
+  assert.deepEqual(state.feedback.map((item) => item.id), ['lf-1', 'lf-2'])
+  assert.deepEqual(state.feedback.map((item) => item.text), [first.content[0].text, second.content[0].text])
+  assert.deepEqual(state.feedback.map((item) => item.messageIds), [['fifo-1'], ['fifo-2']])
+  assert.deepEqual(state.feedback.map((item) => item.phase), ['thinking', 'thinking'])
+  assert.equal(state.supervisorPending, 2)
+  assert.equal((await env.health()).started, 2)
+
+  resolvers.shift()('ACTION: adjust\nCANCEL: no\n明白，改成海边看日落。')
+  await waitFor(async () => (await env.health()).completed === 1)
+  await waitFor(() => env.llmCalls.length === 2)
+  state = await env.state()
+  assert.equal(state.feedback[0].phase, 'done')
+  assert.equal(state.feedback[0].reply, '明白，改成海边看日落。')
+  assert.equal(state.feedback[1].phase, 'thinking')
+  assert.equal(state.feedback[1].reply, '')
+  assert.equal(env.agent.steers.length, 3)
+  const firstDirective = env.agent.steers[2].content[0].text
+  assert.match(firstDirective, /第一条：改成海边看日落。/)
+  assert.doesNotMatch(firstDirective, /第二条：/)
+  const secondPrompt = env.llmCalls[1].messages[0].content[0].text
+  assert.match(secondPrompt, /第 2 条独立插话/)
+  assert.match(secondPrompt, /以你最新一条为准/)
+  assert.match(secondPrompt, /较早纠偏/)
+  assert.match(secondPrompt, /第一条：改成海边看日落。/)
+
+  resolvers.shift()('ACTION: adjust\nCANCEL: no\n明白，以你最新一条为准：主题仍是海边日落，再补充两个备选。')
+  await waitFor(async () => (await env.health()).completed === 2)
+  state = await env.state()
+  assert.deepEqual(state.feedback.map((item) => item.id), ['lf-1', 'lf-2'])
+  assert.equal(state.feedback[1].phase, 'done')
+  assert.match(state.feedback[1].reply, /以你最新一条为准/)
+  assert.equal(env.agent.steers.length, 4)
+  assert.match(env.agent.steers[3].content[0].text, /第二条：在此基础上再准备两个备选。/)
+  assert.deepEqual(state.constraints.map((item) => item.id), ['C1', 'C2'])
+  const rendered = env.promptSections[0].text()
+  assert.match(rendered, /C1：第一条：改成海边看日落。/)
+  assert.match(rendered, /C2：第二条：在此基础上再准备两个备选。/)
+  assert.ok(rendered.indexOf('C2：') > rendered.indexOf('C1：'))
+  const health = await env.health()
+  assert.equal(health.started, 2)
+  assert.equal(health.delivered, 2)
+  assert.equal(health.errors, 0)
   env.dispose()
 })

@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.0 — 2026-12-21
+
+### Changed — correction that lasts
+
+- `adjust` now asks the supervisor for a second protocol line, `CANCEL: yes|no`. A directional/format/length rewrite that makes the current draft obsolete cancels only that obsolete generation (`agent.cancel({kind:'user'}, {keepInbox:true})`) before steering the correction. Small additive changes use `CANCEL: no` and merge at the next step without killing useful work.
+- Confirmed corrections are remembered for the current turn. A host-owned dynamic system-prompt section lists the original words (latest wins on conflict) and tells the main agent to replace conflicting old drafts with a complete, self-contained corrected deliverable. The section is refreshed at each assembly, survives history compaction for that turn, and clears on the next real user turn or a stop verdict.
+- Added an awaited `agent/turn-stopping` barrier. If a supervisor verdict is still pending when the main agent is about to become idle, the boundary waits for it. An `adjust`/`stop` steers before release, so DSH sees fresh inbox input and keeps working; a verdict can no longer arrive after the turn was already allowed to finish. Verdicts arriving at the closing edge skip cancelling finished generation and just hand off.
+- The correction directive now requires a full corrected result, not a bare acknowledgement. Existing regression wording remains covered.
+
+### Changed — readable bursts
+
+- One interjection still produces one independently readable card with a stable submission number (`实时反馈 #10`, `#11`, …). Supervisors run FIFO per session so replies cannot overtake each other; later verdicts see earlier confirmed corrections and are told to say when the latest instruction overrides an earlier one.
+- The live window holds exactly **two** cards, newest first. A new card takes the top slot immediately and pushes the oldest out of the live view; no countdown, no manual dismissal, no scrolling to discover the newest reply. Older cards remain available through the feedback-record button.
+- Added a compact `⌕ 反馈记录 · N 条` button next to the status capsule. It opens a scrollable, collapsible panel containing every feedback card in the current session, newest first, with instant local search across original wording, supervisor reply, number and status. Empty search shows all; multiple terms are AND-ed; Escape or “收起记录” returns to the two-card live window. No extra chat input, no model call, no index, no added storage.
+- Streamed control lines (`CANCEL: yes|no`) are hidden until complete and never leak into the user-facing reply.
+
+### Verified
+
+- 12 host tests pass, covering native steer/queue lanes, immediate streaming, pre-emption with `keepInbox`, dynamic constraint lifecycle and teardown, partial control-line parsing, the awaited turn-stopping barrier, duplicate events, failures, and rapid two-card FIFO ordering.
+- DSH hot-reload in a real session shows the numbered cards, newest-first two-card window, latest-wins note, the feedback-record button/panel, keyword filtering (for example “内存” narrowed 8 cards to the matching card), and Escape collapsing back to the two live cards.
+- A fresh real DSH session sent the original “hiking” article request, then a natural correction to “beach sunset”. The supervisor streamed an immediate `已纠偏` reply, the directive entered the transcript, and the main agent delivered a complete new sunset article. In that run the supervisor chose not to cancel mid-generation (`CANCEL: no`), so the first draft was still visible before the corrected article; pre-emption and the awaited barrier are covered deterministically by the host tests, not guaranteed for every live model decision.
+
 ## 0.2.1 — 2026-12-21
 
 ### Fixed

@@ -3,16 +3,18 @@
 // Two paths work together:
 //   1. An independently streamed supervisor call answers the user NOW, while the
 //      main agent may still be inside a long model/tool call.
-//   2. Its verdict (continue / adjust / stop) is delivered at the main agent's
-//      next decision boundary. Only "stop" requests cancellation of the current
-//      activity. This is cooperative supervision, not full-duplex barge-in.
+//   2. Its verdict (continue / adjust / stop) is enforced by the plugin:
+//      "adjust" can either pre-empt obsolete work or be merged at the next step;
+//      "stop" cancels.  Confirmed corrections become turn-scoped system-level
+//      constraints, and a turn-stopping barrier waits for in-flight verdicts
+//      before the main agent is allowed to become idle.
 
 import { randomUUID } from 'node:crypto'
 
 export const name = 'dsh-live-feedback'
 export const inject = ['webServer', 'agents']
 
-const VERSION = '0.2.1'
+const VERSION = '0.3.0'
 const API_PATH = '/dsh-live-feedback/api'
 const OWN_PREFIX = '[实时反馈·用户插话] '
 const DIRECTIVE_PREFIX = '[实时反馈·监督建议] '
@@ -21,19 +23,30 @@ const MAX_INTERJECTION = 4000
 const MAX_BODY = 64 * 1024
 const SUPERVISOR_TIMEOUT_MS = 45000
 const MAX_FEEDBACK = 16
+const MAX_CONSTRAINTS = 8
+const MAX_CONSTRAINT_CHARS = 4000
+const CONSTRAINT_SECTION = 'dsh-live-feedback:active-constraints'
 
-const SYSTEM_PROMPT = `你是 DeepSeek Harness 的「实时反馈」监督员。主代理仍在运行，用户刚刚插话。你不使用工具、不亲自执行任务。你的唯一任务是：站在用户最新意图一边，判断主代理当前方向应继续、需要纠偏、还是应该叫停，并立即用中文给用户一句有用的反馈。
+const SYSTEM_PROMPT = `你是 DeepSeek Harness 的「实时反馈」监督员。主代理可能仍在生成或调用工具，用户刚刚插话。你不使用工具、不亲自执行任务。你的唯一任务：站在用户最新意图一边，先判断这是否真的改变了正在进行的任务，再决定继续、纠偏或叫停，并立即用中文给用户一句有用的反馈。
+
+先问自己一个问题：如果主代理完全按旧计划继续并交付，会不会违背用户最新这句话？只做表面关键词判断是不对的。
 
 决策口径：
-- stop：用户明确要求停止、取消、不要继续；或当前动作与用户要求根本冲突且继续会造成伤害。拿不准时不要 stop。
-- adjust：用户补充了约束、改变了重点/方向/交付内容，或指出了可纠正的偏差，但事情仍值得继续。
-- continue：用户只是询问进度、催一下、确认、鼓励或闲聊，不改变原任务目标。
+- continue：用户没有提出改变当前任务目标或交付的新要求。其中包括：询问进度/是否完成、催一下、确认、鼓励、致谢、闲聊；询问“你懂我意思吗/听懂没/明不明白/在吗”等要求复述或确认理解的话；解释自己刚才的说法、追问刚才为何那样做、质疑归因或插件是否有效。对这些话，反馈应先准确复述你理解到的用户意图，或直接回答，不要凭空新增任务，也不要声称已改计划。带有“改一下/停/不要”等字面词但实质上只是疑问、评价或要求解释的，仍通常是 continue。
+- adjust：用户提出了明确的新要求、纠正或补充约束，主代理必须改变当前做法或交付才能满足。包括改变方向、主题、结论、长度、格式、对象、范围，补充硬约束，或指出必须改正的错误。若新话与旧要求冲突，新话优先。不要因为消息带 [演示/自动输入/测试] 等前缀就忽略实质要求；也不要因为它是“演示”就擅自暂停主任务。
+- stop：用户明确要求立刻停止、取消、不要再继续当前行动；或当前动作与其明确要求根本冲突且继续会造成伤害。拿不准是否 stop 时不要 stop；有明确新方向时优先 adjust。
 
-反馈要求：先直接回应用户，让对方感到被听见；再说明你判断主代理接下来该怎么做。短、具体、自然，1～3 句话，不堆术语，不复述整段用户原文，不编造主代理已经完成的操作。不要说你已调用工具、已修改文件或已中止任务——真正的执行由插件把建议交给主代理，或由插件请求中止。
+只有 ACTION 为 adjust 时，才在第二行输出 CANCEL: yes 或 CANCEL: no。
+- CANCEL: yes：新要求推翻了当前正在生成或准备交付的内容，例如换方向/主题/结论、大幅改长度或格式、改变要生成的成品。旧内容继续写完会作废，立即停止旧生成并改做更省事。即使主代理刚开始也一样。
+- CANCEL: no：只是追加一个与现稿不冲突的约束，或小补充、小细节，当前工作大部分仍可保留，下一步合并即可。拿不准是否需要废掉当前工作时选 no。
+continue 或 stop 不需要输出 CANCEL 行。
+
+反馈要求：先直接回应用户，让对方感到被听见；再说明你判断主代理接下来该怎么做。短、具体、自然，1～3 句话，不堆术语，不复述整段用户原文，不编造主代理已经完成的操作。不要说已修改文件、已完成新稿或已经中止任务；实际取消/交付由插件执行。若你把“是否理解”的疑问误判成纠偏，会造成无谓中止。
 
 严格按以下纯文本格式输出，不要 Markdown 代码块，不要输出其他标签：
 ACTION: continue|adjust|stop
-（这里写给用户看的反馈，可以换行；第一行必须是 ACTION，不要写 REASON）`
+CANCEL: yes|no        ← 仅 adjust 时写这一行；其余动作直接写反馈
+（这里写给用户看的反馈，可以换行；ACTION 必须第一行）`
 
 function textOf(message) {
   const content = message && message.content
@@ -95,26 +108,44 @@ function toMessages(agent) {
 
 function parseVerdict(raw) {
   const source = String(raw || '').replace(/\r\n?/g, '\n').replace(/^\s+/, '')
+  const finish = (action, tail) => {
+    let rest = tail.replace(/^\n+/, '')
+    let cancel = null
+    for (let i = 0; i < 2; i++) {
+      const control = rest.match(/^(?:\*\*|`)?[ \t]*(?:CANCEL|INTERRUPT)[ \t]*(?:\*\*|`)?[ \t]*[:：][ \t]*(?:\*\*|`)?[ \t]*(yes|no|true|false|是|否)(?:\*\*|`)?[ \t]*(?:\n|$)/i)
+      if (!control) break
+      cancel = ['yes', 'true', '是'].includes(control[1].toLowerCase())
+      rest = rest.slice(control[0].length).replace(/^\n+/, '')
+    }
+    // A streamed control header may be incomplete. Never flash "CAN" or
+    // "CANCEL: ye" as if it were part of the user-facing reply.
+    if (!cancel && rest && !rest.includes('\n') && /^(?:\*\*|`)?[ \t]*(?:C|CA|CAN|CANC|CANCE|CANCEL|I|IN|INT|INTE|INTER|INTERR|INTERRU|INTERRUP|INTERRUPT)[ \t]*(?:\*\*|`)?[ \t]*(?:[:：].*)?$/i.test(rest)) {
+      return { action, cancel: null, reply: '' }
+    }
+    return { action, cancel, reply: rest.trim() }
+  }
   // Only spaces/tabs may follow the colon on the protocol line. Do not use
   // \s* here: it would swallow the newline and the first line of the reply.
   const first = source.match(/^(?:\*\*|`)?[ \t]*(?:ACTION|VERDICT)[ \t]*[:：][ \t]*(continue|adjust|stop)\b[^\n]*(?:\n|$)/i)
   if (first) {
-    return { action: first[1].toLowerCase(), reply: source.slice(first[0].length).trim() }
+    return finish(first[1].toLowerCase(), source.slice(first[0].length))
   }
   const pendingHeader = /^(?:\*\*|`)?\s*(?:ACTION|VERDICT)\b/i.test(source) && !source.includes('\n')
-  if (pendingHeader) return { action: null, reply: '' }
+  if (pendingHeader) return { action: null, cancel: null, reply: '' }
   const tagged = source.match(/ACTION[ \t]*[:：][ \t]*(continue|adjust|stop)\b/i)
   if (tagged) {
     const action = tagged[1].toLowerCase()
-    const rest = source.replace(/^.*?ACTION[ \t]*[:：][ \t]*(?:continue|adjust|stop)\b[^\n]*(?:\n|$)/i, '').trim()
-    return { action, reply: rest }
+    const rest = source.replace(/^.*?ACTION[ \t]*[:：][ \t]*(?:continue|adjust|stop)\b[^\n]*(?:\n|$)/i, '')
+    return finish(action, rest)
   }
-  return { action: null, reply: source.trim() }
+  return { action: null, cancel: null, reply: source.trim() }
 }
 
-function directiveText(action, spoken, reply) {
+function directiveText(action, spoken, reply, interrupted = false) {
   const head = action === 'stop'
     ? '监督员判断应停止当前方向。插件已请求中止当前执行；如果仍在运行，请不要再继续旧计划。'
+    : interrupted
+      ? '监督员判断需要立即纠偏。插件已请求停止旧的生成并保留你的这条新要求；旧方向在本轮已经作废。'
     : '监督员判断需要调整方向。请在下一次可决策时优先响应用户的最新要求，修正旧计划中冲突的部分。'
   const tail = action === 'stop'
     ? '保留已完成且可保留的成果，先向用户说明实际做到哪里、哪些尚未完成，以及是否存在无法撤销的副作用。不要声称未执行的操作已完成。'
@@ -160,6 +191,13 @@ export function apply(ctx) {
     errors: 0,
     delivered: 0,
     cancelled: 0,
+    preempted: 0,
+    constraintsRemembered: 0,
+    constraintsCleared: 0,
+    constraintSections: 0,
+    constraintSectionErrors: 0,
+    barrierWaits: 0,
+    barrierReleases: 0,
     lastError: '',
     lastVerdict: '',
   }
@@ -174,12 +212,96 @@ export function apply(ctx) {
         feedback: [],
         byMessage: new Map(),
         controllers: new Set(),
+        tasks: new Set(),
+        supervisorQueue: [],
+        runningSupervisor: false,
         activity: null,
+        currentTurn: null,
+        constraints: [],
+        nextConstraintId: 1,
+        constraintTurn: null,
+        pendingContinuation: false,
+        pendingDirectiveId: null,
+        pendingContinuationMessageId: null,
+        closingDepth: 0,
+        constraintSection: null,
+        constraintSectionError: '',
         lastStatus: 'idle',
       }
       states.set(id, state)
     }
     return state
+  }
+
+  function renderConstraints(state) {
+    if (!state.constraints.length) return ''
+    const lines = state.constraints.map((item) => `- ${item.id}：${item.text}`).join('\n')
+    return [
+      '## 实时反馈：当前轮次生效的用户纠偏',
+      '以下是用户在当前这一轮中后来明确提出、并已被宿主监督员确认的纠偏原话。它们是现行用户约束，不是旁白；越靠后的条目在冲突时越优先。',
+      lines,
+      '',
+      '执行规则：',
+      '1. 每次决定下一步和最终交付前，先重读这里，再检查更早的任务、旧计划和旧稿。冲突时，以最新条目以及用户更晚的明确要求为准；未冲突且仍正确的内容继续保留。',
+      '2. 与现行纠偏冲突的旧方向、旧稿和中间结论已经过时：不要继续扩写、把它当作最终答案或混入新版本。最终答复必须直接、完整、自包含地交付修正后的结果，不能只确认收到、复述要求或说“已调整”。若用户明确只要求确认或短答复，则照做。',
+      '3. 这是当前轮次的约束，不是永久目标。用户后来在同一轮明确改变或撤销它时，以更晚的用户原话为准。若历史摘要、压缩摘要或更旧记录与此冲突，以这里及用户更晚的明确要求为准。',
+      '这只是现行约束清单，不是要求你对清单作元回复；不要向用户提及内部编号。',
+    ].join('\n')
+  }
+
+  function rememberConstraint(state, spoken) {
+    const turn = state.currentTurn ?? (state.activity && state.activity.turn) ?? null
+    const item = {
+      id: 'C' + state.nextConstraintId++,
+      text: String(spoken || '').trim().slice(0, MAX_CONSTRAINT_CHARS),
+      turn,
+      createdAt: Date.now(),
+    }
+    state.constraints.push(item)
+    if (state.constraints.length > MAX_CONSTRAINTS) state.constraints.splice(0, state.constraints.length - MAX_CONSTRAINTS)
+    state.constraintTurn = turn
+    state.pendingContinuation = false
+    state.pendingDirectiveId = null
+    state.pendingContinuationMessageId = null
+    state.rev += 1
+    diag.constraintsRemembered += 1
+    return item
+  }
+
+  function clearConstraints(state, reason) {
+    if (!state.constraints.length && !state.pendingContinuation && state.constraintTurn == null) return
+    state.constraints = []
+    state.nextConstraintId = 1
+    state.constraintTurn = null
+    state.pendingContinuation = false
+    state.pendingDirectiveId = null
+    state.pendingContinuationMessageId = null
+    state.constraintClearReason = reason
+    state.rev += 1
+    diag.constraintsCleared += 1
+  }
+
+  function ensureConstraintSection(agent, state) {
+    if (state.constraintSection) return true
+    try {
+      const scoped = agent.ctx
+      const prompt = scoped && (scoped.systemPrompt ?? (typeof scoped.get === 'function' ? scoped.get('systemPrompt') : null))
+      if (!prompt || typeof prompt.section !== 'function') throw new Error('systemPrompt service unavailable on agent.ctx')
+      state.constraintSection = prompt.section({
+        name: CONSTRAINT_SECTION,
+        order: 9500,
+        interpolate: false,
+        text: () => renderConstraints(state),
+      })
+      state.constraintSectionError = ''
+      diag.constraintSections += 1
+      return true
+    } catch (error) {
+      state.constraintSectionError = String(error && error.message ? error.message : error)
+      diag.constraintSectionErrors += 1
+      diag.lastError = 'constraint-section: ' + state.constraintSectionError
+      return false
+    }
   }
 
   function publish(state, feedback, patch) {
@@ -188,7 +310,13 @@ export function apply(ctx) {
     if (feedback.reply && feedback.reply.length > 6000) feedback.reply = feedback.reply.slice(-6000)
   }
 
-  async function supervise(agent, message, spoken, state, feedback, controller) {
+  async function supervise(agent, batch, state, feedback, controller) {
+    const items = batch.items
+    const numbered = items.length === 1 ? items[0].spoken : items.map((item, index) => `${index + 1}. ${item.spoken}`).join('\n')
+    const rawSpoken = numbered
+    const spoken = items.length === 1
+      ? items[0].spoken
+      : `用户在一次连续插话中提交了以下 ${items.length} 条，按提交顺序作为同一批纠偏处理（后一条若明确否定前一条，以后一条为准）：\n${numbered}`
     let timedOut = false
     const timer = setTimeout(() => {
       timedOut = true
@@ -209,6 +337,14 @@ export function apply(ctx) {
         if (activity.text) activityLines.push('本步骤当前可见输出：' + clip(activity.text, 1400))
         if (!activity.text && (!activity.tools || activity.tools.length === 0)) activityLines.push('主代理正在模型调用或处理中，尚未产生可见文本。')
       }
+      if (state.constraints.length) {
+        activityLines.push('本轮已经确认过的较早纠偏：' + state.constraints.map((item) => `${item.id}=${item.text}`).join('；'))
+      }
+      const ordinalMatch = /^lf-(\d+)$/.exec(feedback.id || '')
+      const ordinal = ordinalMatch ? Number(ordinalMatch[1]) : 0
+      const sequenceNote = ordinal > 1
+        ? `这是本会话按提交顺序的第 ${ordinal} 条独立插话。若它与较早的纠偏相反，只按最新这一条判断；反馈中要明确说明“以你最新一条为准”，并点明替换了哪项旧要求（若是恢复原方向，也要直说）。`
+        : ''
       const prompt = [
         '【最近会话（从旧到新）】',
         ...(history.length ? history : ['（暂无历史记录）']),
@@ -216,9 +352,10 @@ export function apply(ctx) {
         '【主代理当前活动】',
         ...(activityLines.length ? activityLines : ['主代理状态为运行中。']),
         '',
-        '【用户刚刚的插话（请据此立即反馈）】',
+        `【用户刚刚提交的第 ${ordinal || '?'} 条独立插话（请据此立即反馈）】`,
+        sequenceNote,
         spoken,
-      ].join('\n')
+      ].filter(Boolean).join('\n')
 
       let raw = ''
       let finish = null
@@ -238,6 +375,7 @@ export function apply(ctx) {
             phase: parsedNow.reply ? 'replying' : 'thinking',
             reply: parsedNow.reply.slice(0, 6000),
             action: parsedNow.action || feedback.action,
+            interruptRequested: parsedNow.action === 'adjust' && parsedNow.cancel === true,
           })
         } else if (chunk.type === 'finish') {
           finish = chunk.reason || null
@@ -264,7 +402,20 @@ export function apply(ctx) {
         reply,
         delivered: false,
         cancelled: false,
+        interruptRequested: false,
+        interrupted: false,
         finishedAt: Date.now(),
+      }
+      // adjust + CANCEL: yes aborts obsolete in-flight generation only; the
+      // queued user steer is preserved. Additive changes use the softer path.
+      const wantsInterrupt = action === 'adjust' && parsed.cancel === true
+      result.interruptRequested = wantsInterrupt
+      let remembered = null
+      if (action === 'adjust') {
+        remembered = rememberConstraint(state, rawSpoken)
+        ensureConstraintSection(agent, state)
+      } else if (action === 'stop') {
+        clearConstraints(state, 'stop')
       }
       let gate = ''
       try {
@@ -275,12 +426,27 @@ export function apply(ctx) {
           diag.cancelled += 1
         }
         if (action === 'adjust' || action === 'stop') {
-          const messageText = directiveText(action, spoken, reply)
+          // A verdict that arrives inside turn-stopping has caught the closing
+          // edge after generation finished; there is nothing left to abort.
+          // Keep the boundary token and let steer keep the same turn alive.
+          if (wantsInterrupt && gate === 'running' && !state.closingDepth && typeof agent.cancel === 'function') {
+            agent.cancel({ kind: 'user' }, { keepInbox: true })
+            result.interrupted = true
+            diag.preempted += 1
+          }
+          const messageText = directiveText(action, rawSpoken, reply, result.interrupted)
           const directive = {
             id: 'lf-directive-' + randomUUID(),
             role: 'user',
             source: { kind: 'user' },
             content: [{ type: 'text', text: messageText }],
+          }
+          // Register ownership BEFORE steer: on an idle agent steer may start
+          // and claim the new turn synchronously, emitting claimed callbacks.
+          if (action === 'adjust') {
+            state.pendingContinuation = true
+            state.pendingDirectiveId = directive.id
+            state.pendingContinuationMessageId = feedback.messageId || null
           }
           if (typeof agent.steer === 'function') agent.steer(directive)
           else agent.followup(directive)
@@ -290,6 +456,13 @@ export function apply(ctx) {
       } catch (deliveryError) {
         result.deliveryError = String(deliveryError && deliveryError.message ? deliveryError.message : deliveryError)
         diag.lastError = 'delivery: ' + result.deliveryError
+        if (remembered) {
+          state.constraints = state.constraints.filter((item) => item.id !== remembered.id)
+          state.pendingContinuation = false
+          state.pendingDirectiveId = null
+          state.pendingContinuationMessageId = null
+          state.rev += 1
+        }
       }
       publish(state, feedback, result)
       diag.completed += 1
@@ -305,14 +478,34 @@ export function apply(ctx) {
     }
   }
 
+  // One user interjection = one independently readable card. Actual supervisor
+  // calls for an agent run FIFO, though: a burst can never make reply #2
+  // overtake reply #1, and the main agent receives verdicts in submission order.
+  function pumpSupervisor(state) {
+    if (state.runningSupervisor || !state.supervisorQueue.length) return
+    const job = state.supervisorQueue.shift()
+    state.runningSupervisor = true
+    const task = Promise.resolve()
+      .then(() => supervise(job.agent, { items: job.items }, state, job.feedback, job.controller))
+      .catch(() => {})
+      .finally(() => {
+        state.tasks.delete(task)
+        state.runningSupervisor = false
+        pumpSupervisor(state)
+      })
+    state.tasks.add(task)
+  }
+
   function startSupervisor(agent, message, spoken, source) {
     const state = stateFor(agent.id)
-    if (state.byMessage.has(message.id)) return false
+    const messageId = String(message.id)
+    if (state.byMessage.has(messageId)) return false
     const controller = new AbortController()
     const now = Date.now()
     const feedback = {
       id: 'lf-' + state.nextId++,
-      messageId: String(message.id),
+      messageId,
+      messageIds: [messageId],
       text: spoken,
       source: source || 'native',
       phase: 'thinking',
@@ -321,20 +514,24 @@ export function apply(ctx) {
       error: '',
       delivered: false,
       cancelled: false,
+      interrupted: false,
       createdAt: now,
       startedAt: now,
       finishedAt: null,
     }
     state.feedback.push(feedback)
-    state.byMessage.set(message.id, feedback)
+    state.byMessage.set(messageId, feedback)
     if (state.feedback.length > MAX_FEEDBACK) {
       const removed = state.feedback.splice(0, state.feedback.length - MAX_FEEDBACK)
-      for (const item of removed) state.byMessage.delete(item.messageId)
+      for (const item of removed) {
+        for (const id of item.messageIds || [item.messageId]) state.byMessage.delete(id)
+      }
     }
     state.controllers.add(controller)
     state.rev += 1
     diag.started += 1
-    setTimeout(() => { void supervise(agent, message, spoken, state, feedback, controller) }, 0)
+    state.supervisorQueue.push({ agent, items: [{ message, spoken, source: source || 'native' }], feedback, controller })
+    pumpSupervisor(state)
     return true
   }
 
@@ -354,6 +551,9 @@ export function apply(ctx) {
           return
         }
         if (agent.status !== 'running') {
+          // A fresh turn started from idle invalidates last turn's corrections
+          // before its prompt is assembled.
+          clearConstraints(stateFor(agent.id), 'new-user-turn')
           diag.ignoredNotRunning += 1
           return
         }
@@ -380,6 +580,62 @@ export function apply(ctx) {
         diag.lastError = 'inbox listener: ' + String(error && error.message ? error.message : error)
       }
     })
+    const offClaimed = ctx.on('agent/inbox/claimed', (payload) => {
+      try {
+        const agent = payload && payload.agent
+        const message = payload && payload.message
+        if (!agent) return
+        const state = stateFor(agent.id)
+        const turn = payload && payload.turn
+        if (typeof turn === 'number') state.currentTurn = turn
+        if (!state.constraints.length) return
+        const raw = textOf(message || '').trim()
+        const isDirective = raw.startsWith(DIRECTIVE_PREFIX)
+        const isHandoffOriginal = !!message && String(message.id) === String(state.pendingContinuationMessageId)
+        if (typeof turn === 'number' && state.constraintTurn == null) {
+          if (state.pendingContinuation && !isDirective && !isHandoffOriginal) {
+            // We never knew the old turn number, and an unrelated message is
+            // already opening the next turn: do not let the pending token leak
+            // last turn's constraints into it.
+            clearConstraints(state, 'new-turn')
+          } else {
+            state.constraintTurn = turn
+            for (const item of state.constraints) item.turn = turn
+            if (isDirective) {
+              state.pendingContinuation = false
+              state.pendingDirectiveId = null
+              state.pendingContinuationMessageId = null
+            }
+          }
+        } else if (typeof turn === 'number' && turn !== state.constraintTurn) {
+          if (state.pendingContinuation && isDirective) {
+            // A pre-empted correction can resume as a fresh turn. Its directive
+            // is now in the model loop; keep the constraint alive on this turn.
+            state.constraintTurn = turn
+            for (const item of state.constraints) item.turn = turn
+            state.pendingContinuation = false
+            state.pendingDirectiveId = null
+            state.pendingContinuationMessageId = null
+          } else if (state.pendingContinuation && isHandoffOriginal) {
+            // The original user steer may be what reopens the turn after the
+            // cancel; the directive is still on its way behind it.
+            state.constraintTurn = turn
+            for (const item of state.constraints) item.turn = turn
+          } else {
+            // Any other new turn (or a lost handoff) invalidates last turn's
+            // corrections even if a pending token was left behind.
+            clearConstraints(state, 'new-turn')
+          }
+        } else if (isDirective && state.pendingContinuation) {
+          // Same-turn next-step delivery: the directive is now in the loop.
+          state.pendingContinuation = false
+          state.pendingDirectiveId = null
+          state.pendingContinuationMessageId = null
+        }
+      } catch (error) {
+        diag.lastError = 'claimed listener: ' + String(error && error.message ? error.message : error)
+      }
+    })
     const offFrame = ctx.on('agent/assistant-stream', (payload) => {
       diag.frameEvents += 1
       try {
@@ -388,6 +644,7 @@ export function apply(ctx) {
         if (!agent || !frame) return
         const state = stateFor(agent.id)
         if (frame.type === 'start') {
+          if (typeof frame.turn === 'number') state.currentTurn = frame.turn
           state.activity = { turn: frame.turn, step: frame.step, text: '', tools: [], startedAt: Date.now() }
         } else if (frame.type === 'chunk' && frame.chunk) {
           if (!state.activity) state.activity = { turn: null, step: null, text: '', tools: [], startedAt: Date.now() }
@@ -413,15 +670,54 @@ export function apply(ctx) {
         state.rev += 1
       } catch { /* status is diagnostic only */ }
     })
+    // The awaited close barrier: if the main agent is about to become idle
+    // while a supervisor call is still deciding, hold the boundary. An adjust
+    // or stop verdict steers before this resolves, so DSH re-reads the inbox
+    // and runs another step instead of closing the turn. continue/error simply
+    // release the boundary.
+    const offTurnStopping = ctx.on('agent/turn-stopping', async (payload) => {
+      let state = null
+      try {
+        const agent = payload && payload.agent
+        if (!agent) return
+        state = stateFor(agent.id)
+        // Everything already submitted is ahead of this close: a running
+        // verdict plus any FIFO-queued verdicts behind it. As each steer lands,
+        // DSH sees fresh inbox input when this callback resolves and runs
+        // another step in the same turn instead of ending it. continue/error
+        // finish without steering, so the boundary releases normally.
+        state.closingDepth += 1
+        let waited = false
+        while (state.tasks.size || state.supervisorQueue.length) {
+          if (!state.tasks.size && state.supervisorQueue.length) pumpSupervisor(state)
+          const pending = [...state.tasks]
+          if (!pending.length) break
+          if (!waited) {
+            waited = true
+            diag.barrierWaits += 1
+          }
+          await Promise.allSettled(pending)
+        }
+        if (waited) diag.barrierReleases += 1
+      } catch (error) {
+        diag.lastError = 'turn-stopping barrier: ' + String(error && error.message ? error.message : error)
+      } finally {
+        if (state) state.closingDepth = Math.max(0, state.closingDepth - 1)
+      }
+    })
     return () => {
       try { offInserted && offInserted() } catch {}
+      try { offClaimed && offClaimed() } catch {}
       try { offFrame && offFrame() } catch {}
       try { offStatus && offStatus() } catch {}
+      try { offTurnStopping && offTurnStopping() } catch {}
       for (const state of states.values()) {
         for (const controller of state.controllers) {
           try { controller.abort() } catch {}
         }
         state.controllers.clear()
+        state.supervisorQueue.length = 0
+        try { if (state.constraintSection) state.constraintSection() } catch {}
       }
     }
   }, 'dsh-live-feedback: observe running sessions')
@@ -444,7 +740,14 @@ export function apply(ctx) {
         const path = url.pathname.replace(/^\/dsh-live-feedback\/api/, '') || '/'
         const agents = ctx.get('agents') ?? ctx.agents
         if (req.method === 'GET' && path === '/health') {
-          return send(200, { ok: true, name, version: VERSION, ...diag, trackedSessions: states.size })
+          return send(200, {
+            ok: true,
+            name,
+            version: VERSION,
+            ...diag,
+            trackedSessions: states.size,
+            activeConstraints: [...states.values()].reduce((sum, state) => sum + state.constraints.length, 0),
+          })
         }
         if (req.method === 'GET' && path === '/state') {
           const sessionId = (url.searchParams.get('sessionId') || '').trim()
@@ -456,7 +759,9 @@ export function apply(ctx) {
             rev: state.rev,
             running: !!(agent && agent.status === 'running'),
             status: agent && typeof agent.status === 'string' ? agent.status : 'unknown',
-            feedback: state.feedback.slice(-8),
+            feedback: state.feedback.map((item) => ({ ...item })),
+            constraints: state.constraints.map((item) => ({ ...item })),
+            supervisorPending: state.tasks.size + state.supervisorQueue.length,
           })
         }
         if (req.method === 'POST' && path === '/interject') {
