@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.0 — 2026-12-22
+
+### Added — progress sync and multi-notice threads
+
+- Ask for progress while a run is active and the supervisor now answers with `PROGRESS: yes`: the card shows a `等待进展` badge, a short reassurance and a dynamic waiting bar instead of pretending to know unknown status. The prompt also no longer asks the supervisor to restate the user's question.
+- When the main agent emits a stage reply (an assistant message carrying text plus a tool call), the plugin reads that text from DSH's native assistant stream/session event and replaces the reply of the matching progress card. The same card switches to `进展更新` and keeps its original number and thread; no extra card or model call is created. Final answers without a tool call never overwrite progress, and an idle turn without any stage reply closes the card honestly as `本轮已结束`.
+- `FOLLOWUP` now accepts a count from 0 to 10 (legacy `yes` still means 1). For multiple notices, all but the last are `milestone` notices triggered by successive stage replies; the last is a `completion` notice delivered at the turn-stopping boundary. Milestones that never get a matching stage are marked `未生成` with a clear reason instead of inventing a result.
+- Multiple notices stay inside the original feedback card in a scrollable area (max height 260px) with the newest notice first; the header badge aggregates them as `追加通知 N 条 · …`. Progress cards, multi-notice threads and skipped states are covered by the browser-control tests.
+
+### Verified
+
+- **39/39 automated tests pass**: 27 host tests plus 12 browser-control tests. New coverage includes progress wait/mirror/final-answer guarding, idle honest closure, PROGRESS only on `continue`, numeric FOLLOWUP up to 10, stage-triggered milestone notices, skipped leftover milestones, streaming control-line stripping, and the progress/multi-notice UI.
+- **Live Windows DSH 0.3.0-rc.4 new-session check**: a five-stage wait task received a progress question mid-run. The card first showed the waiting state (with the first real stage summary already visible), then updated in place as each later stage reply arrived, and closed cleanly when the run became idle. A second live message registered three notices: two stage milestones were delivered during the run and the completion notice was delivered at turn-stopping; the stored record confirmed the progress card and all three notices.
+- Version bumped to 0.5.0 in `package.json`, `index.js` and the manifest-consistency test. The plugin bundle patch still defaults fresh profiles to `ui-conversation.busyEnter: steer`.
+
 ## 0.4.1 — 2026-12-22
 
 ### Added — zero-config install on a fresh profile
