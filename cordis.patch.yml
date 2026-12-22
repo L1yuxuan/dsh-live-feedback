@@ -2,3 +2,10 @@
 - insert:
     - id: dsh-live-feedback
       name: 'dsh-live-feedback'
+
+# This plugin consumes native next-step steers. DSH defaults busy Enter to
+# `queue`, so make a freshly installed profile steer immediately. The profile's
+# own patch is a later layer and still wins if the user explicitly sets queue.
+- id: ui-conversation
+  config:
+    busyEnter: steer
