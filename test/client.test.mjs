@@ -401,3 +401,67 @@ test('a new notice update auto-opens an auto-folded session, while an explicit f
   assert.equal(view.nodes.some((n) => n.props.className === 'lf-notify-badge'), false)
   dock.dispose()
 })
+
+test('progress watch shows a waiting bar and reassurance, then becomes a mirrored progress update', () => {
+  const dock = createDock({ height: 924, count: 1 })
+  const base = {
+    id: 'lf-1', messageId: 'm1', text: '现在到哪一步了？', phase: 'done', action: 'continue',
+    reply: '收到，还在处理；有进展会更新。', initialReply: '收到，还在处理；有进展会更新。',
+    delivered: false, cancelled: false, interrupted: false,
+    progressWatch: true, progressCount: 0, progressUpdatedAt: null, progressEndedAt: null,
+    createdAt: 1000, finishedAt: 1100, notifications: [],
+  }
+  dock.setSnapshot({ feedback: [base], running: true, historyReady: true })
+  let view = expand(dock)
+  assert.ok(view.nodes.some((n) => n.props.className === 'lf-badge' && n.children.join('') === '等待进展'))
+  assert.equal(view.nodes.find((n) => n.props.className === 'lf-reply').children.join(''), '收到，还在处理；有进展会更新。')
+  assert.match(view.nodes.find((n) => n.props.className === 'lf-wait').children.join(''), /等待主代理的真实进展/)
+  assert.match(view.nodes.find((n) => n.props.className === 'lf-note').children.join(''), /先让你安心等待/)
+
+  dock.setSnapshot({
+    feedback: [{ ...base, reply: '进展：代码已修复，正在测试。', progressCount: 1, progressUpdatedAt: 2000 }],
+    running: true, historyReady: true,
+  })
+  view = dock.controls()
+  assert.ok(view.nodes.some((n) => n.props.className === 'lf-badge' && n.children.join('') === '进展更新'))
+  assert.equal(view.nodes.find((n) => n.props.className === 'lf-reply').children.join(''), '进展：代码已修复，正在测试。')
+  assert.equal(view.nodes.some((n) => n.props.className === 'lf-wait'), false)
+  assert.match(view.nodes.find((n) => n.props.className === 'lf-note').children.join(''), /已同步主代理在主界面给出的最新阶段进展/)
+
+  dock.setSnapshot({
+    feedback: [{ ...base, reply: '主代理已结束本轮；本轮没有捕获到可展示的新阶段进展，请查看主界面里的最终结果。', progressCount: 0, progressEndedAt: 3000 }],
+    running: false, historyReady: true,
+  })
+  view = dock.controls()
+  assert.ok(view.nodes.some((n) => n.props.className === 'lf-badge' && n.children.join('') === '本轮已结束'))
+  assert.equal(view.nodes.some((n) => n.props.className === 'lf-wait'), false)
+  dock.dispose()
+})
+
+test('multiple notices collapse into one summary badge, scroll inside the card, and render newest first', () => {
+  const dock = createDock({ height: 924, count: 1 })
+  const notices = [
+    { id: 'lf-1-n1', kind: 'milestone', phase: 'done', reply: '阶段通知：修好并测试通过。', error: '', createdAt: 1200, updatedAt: 1500, finishedAt: 1500 },
+    { id: 'lf-1-n2', kind: 'milestone', phase: 'skipped', reply: '', error: '主代理本轮没有再出现对应的阶段节点；这条追加通知未生成。', createdAt: 1200, updatedAt: 1600, finishedAt: 1600 },
+    { id: 'lf-1-n3', kind: 'completion', phase: 'waiting', reply: '', error: '', createdAt: 1200, updatedAt: 1700, finishedAt: null },
+  ]
+  dock.setSnapshot({
+    feedback: [rootWithNotice(null, { notifications: notices })],
+    running: false, historyReady: true,
+  })
+  const view = expand(dock)
+  const summary = view.nodes.find((n) => String(n.props.className).includes('lf-notify-badge'))
+  assert.equal(summary.children.join(''), '◷ 追加通知 3 条 · 已送达 1 · 待发送 1 · 未生成 1')
+  assert.ok(view.nodes.some((n) => n.props.className === 'lf-notices'))
+  assert.equal(view.nodes.filter((n) => String(n.props.className).startsWith('lf-thread lf-n-')).length, 3)
+  const heads = view.nodes.filter((n) => n.props.className === 'lf-thread-head')
+  assert.deepEqual(
+    heads.map((n) => n.children[1].children.join('')),
+    ['同一线程 · 追加通知 #3', '同一线程 · 追加通知 #2', '同一线程 · 追加通知 #1'],
+  )
+  assert.ok(view.nodes.some((n) => String(n.props.className).includes('lf-thread lf-n-skipped')))
+  assert.match(view.nodes.find((n) => n.props.className === 'lf-thread-note' && /阶段节点/.test(n.children.join(''))).children.join(''), /本轮没有再出现对应的阶段节点/)
+  const clientSource = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  assert.match(clientSource, /\.lf-notices\{[^}]*max-height:260px[^}]*overflow-y:auto/)
+  dock.dispose()
+})
