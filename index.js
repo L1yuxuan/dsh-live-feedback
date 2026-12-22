@@ -12,8 +12,8 @@
 import { randomUUID } from 'node:crypto'
 
 export const name = 'dsh-live-feedback'
-export const version = '0.3.3'
-export const inject = ['webServer', 'agents']
+export const version = '0.3.4'
+export const inject = ['webServer', 'agents', 'storageDomain']
 
 const VERSION = version
 const API_PATH = '/dsh-live-feedback/api'
@@ -24,6 +24,33 @@ const SUPERVISOR_TIMEOUT_MS = 45000
 const MAX_CONSTRAINTS = 8
 const MAX_CONSTRAINT_CHARS = 4000
 const CONSTRAINT_SECTION = 'dsh-live-feedback:active-constraints'
+// Optional integration with DSH's built-in durable storage. If the host lacks
+// this service the plugin stays fully usable in memory-only mode.
+// Storage backend identifiers are SQL-safe slugs: lowercase ASCII, digits and
+// underscores only (no hyphens).
+const HISTORY_DOMAIN = 'dsh_live_feedback'
+const HISTORY_TABLE = 'sessions'
+const HISTORY_SCHEMA = {
+  parse(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('history record must be an object')
+    if (!Number.isSafeInteger(value.rev) || value.rev < 0) throw new Error('history rev must be a non-negative integer')
+    if (!Number.isSafeInteger(value.nextId) || value.nextId < 1) throw new Error('history nextId must be a positive integer')
+    if (!Array.isArray(value.feedback)) throw new Error('history feedback must be an array')
+    for (const item of value.feedback) {
+      if (!item || typeof item !== 'object' || typeof item.id !== 'string' || typeof item.phase !== 'string') {
+        throw new Error('history contains an invalid feedback record')
+      }
+    }
+    return value
+  },
+}
+const HISTORY_SPEC = {
+  name: HISTORY_DOMAIN,
+  version: 1,
+  layout: 'per-record',
+  invalidRecords: 'backup-and-skip',
+  tables: { [HISTORY_TABLE]: { valueSchema: HISTORY_SCHEMA } },
+}
 
 const SYSTEM_PROMPT = `你是 DeepSeek Harness 的「实时反馈」监督员。主代理可能仍在生成或调用工具，用户刚刚插话。你不使用工具、不亲自执行任务。你的唯一任务：站在用户最新意图一边，先判断这是否真的改变了正在进行的任务，再决定继续、纠偏或叫停，并立即用中文给用户一句有用的反馈。
 
@@ -179,8 +206,174 @@ export function apply(ctx) {
     constraintSectionErrors: 0,
     barrierWaits: 0,
     barrierReleases: 0,
+    storage: 'starting',
+    restored: 0,
+    persisted: 0,
+    persistErrors: 0,
+    persistPending: 0,
     lastError: '',
     lastVerdict: '',
+  }
+
+  let historyDomain = null
+  let historyTable = null
+  let historyDisposed = false
+  let storageOpening = null
+  const persistTasks = new Set()
+  const storageDomain = ctx.storageDomain ?? (typeof ctx.get === 'function' ? ctx.get('storageDomain') : null)
+
+  function cloneFeedback(item) {
+    return {
+      id: item.id,
+      messageId: item.messageId,
+      messageIds: Array.isArray(item.messageIds) ? item.messageIds.slice() : [item.messageId],
+      text: item.text,
+      source: item.source,
+      phase: item.phase,
+      action: item.action ?? null,
+      reply: item.reply ?? '',
+      error: item.error ?? '',
+      delivered: !!item.delivered,
+      cancelled: !!item.cancelled,
+      interrupted: !!item.interrupted,
+      interruptRequested: !!item.interruptRequested,
+      createdAt: item.createdAt,
+      startedAt: item.startedAt ?? null,
+      finishedAt: item.finishedAt ?? null,
+    }
+  }
+
+  function historySnapshot(state) {
+    // Only user-visible, serializable fields. Turn-local constraints, live
+    // controllers and promises are deliberately not persisted.
+    return {
+      rev: state.rev,
+      nextId: state.nextId,
+      updatedAt: Date.now(),
+      feedback: state.feedback.map(cloneFeedback),
+    }
+  }
+
+  function queuePersist(state) {
+    if (historyDisposed || !historyTable) return
+    state.persistWanted = true
+    if (state.persistTask) return
+    const task = (async () => {
+      try {
+        // Coalesce streaming bursts: at most one pending snapshot per session.
+        while (state.persistWanted && !historyDisposed) {
+          state.persistWanted = false
+          const snapshot = historySnapshot(state)
+          await historyTable.put(state.id, snapshot)
+          state.savedRev = snapshot.rev
+          state.persistError = ''
+          diag.persisted += 1
+        }
+      } catch (error) {
+        state.persistWanted = false
+        state.persistError = String(error && error.message ? error.message : error)
+        diag.persistErrors += 1
+        diag.lastError = 'storage: ' + state.persistError
+      }
+    })()
+    state.persistTask = task
+    persistTasks.add(task)
+    diag.persistPending = persistTasks.size
+    void task.finally(() => {
+      state.persistTask = null
+      persistTasks.delete(task)
+      diag.persistPending = persistTasks.size
+    })
+  }
+
+  function hydrateState(state) {
+    if (!historyTable || state.hydrated) return
+    state.hydrated = true
+    let saved
+    try {
+      saved = historyTable.get(state.id)
+    } catch (error) {
+      diag.persistErrors += 1
+      diag.lastError = 'storage read: ' + String(error && error.message ? error.message : error)
+      return
+    }
+    if (!saved || !Array.isArray(saved.feedback)) return
+    const restored = []
+    let repaired = false
+    for (const raw of saved.feedback) {
+      const item = cloneFeedback(raw)
+      if (item.phase !== 'done' && item.phase !== 'error') {
+        // No live request survives a host restart. Preserve the user's words
+        // and any partial reply, but never leave a card spinning forever.
+        item.phase = 'error'
+        item.error = item.reply ? 'DSH 上次退出时反馈尚未完成；已保留原话和已收到的部分回复。' : 'DSH 上次退出时反馈尚未完成；已保留你的原话，可再次插话重试。'
+        item.finishedAt = item.finishedAt || Date.now()
+        repaired = true
+      }
+      restored.push(item)
+      diag.restored += 1
+    }
+    // Normally a brand-new state has no live records. If an interjection raced
+    // domain opening, number it after the durable records instead of colliding.
+    if (restored.length && state.feedback.length) {
+      const used = new Set(restored.map((item) => item.id))
+      const byMessage = new Map()
+      for (const item of restored) {
+        byMessage.set(item.messageId, item)
+        for (const id of item.messageIds || []) byMessage.set(id, item)
+      }
+      const live = []
+      for (const item of state.feedback) {
+        if (state.byMessage.has(item.messageId) && byMessage.has(item.messageId)) continue
+        let id = item.id
+        while (used.has(id)) id = 'lf-' + state.nextId++
+        item.id = id
+        used.add(id)
+        byMessage.set(item.messageId, item)
+        for (const mid of item.messageIds || []) byMessage.set(mid, item)
+        live.push(item)
+      }
+      state.feedback = restored.concat(live)
+      state.byMessage = byMessage
+      state.nextId = Math.max(state.nextId, saved.nextId || 1)
+    } else if (restored.length) {
+      state.feedback = restored
+      state.byMessage = new Map()
+      for (const item of restored) {
+        state.byMessage.set(item.messageId, item)
+        for (const id of item.messageIds || []) state.byMessage.set(id, item)
+      }
+      state.nextId = Math.max(state.nextId, saved.nextId || 1)
+      for (const item of restored) {
+        const n = /^lf-(\d+)$/.exec(item.id)
+        if (n) state.nextId = Math.max(state.nextId, Number(n[1]) + 1)
+      }
+    } else {
+      state.nextId = Math.max(state.nextId, saved.nextId || 1)
+    }
+    state.rev = Math.max(state.rev, saved.rev || 0)
+    if (repaired) queuePersist(state)
+  }
+
+  if (storageDomain && typeof storageDomain.open === 'function') {
+    storageOpening = Promise.resolve()
+      .then(() => storageDomain.open(HISTORY_SPEC))
+      .then(async (opened) => {
+        if (historyDisposed) {
+          try { await opened.close() } catch {}
+          return
+        }
+        historyDomain = opened
+        historyTable = opened.table(HISTORY_TABLE)
+        diag.storage = 'ready'
+        for (const state of states.values()) hydrateState(state)
+      })
+      .catch((error) => {
+        diag.storage = 'unavailable'
+        diag.lastError = 'storage open: ' + String(error && error.message ? error.message : error)
+      })
+  } else {
+    diag.storage = 'unavailable'
   }
 
   function stateFor(id) {
@@ -208,8 +401,14 @@ export function apply(ctx) {
         constraintSection: null,
         constraintSectionError: '',
         lastStatus: 'idle',
+        hydrated: false,
+        persistWanted: false,
+        persistTask: null,
+        persistError: '',
+        savedRev: 0,
       }
       states.set(id, state)
+      hydrateState(state)
     }
     return state
   }
@@ -446,6 +645,7 @@ export function apply(ctx) {
         }
       }
       publish(state, feedback, result)
+      queuePersist(state)
       diag.completed += 1
       diag.lastVerdict = action
     } catch (error) {
@@ -453,6 +653,7 @@ export function apply(ctx) {
       diag.errors += 1
       diag.lastError = text
       publish(state, feedback, { phase: 'error', error: text, finishedAt: Date.now() })
+      queuePersist(state)
     } finally {
       clearTimeout(timer)
       state.controllers.delete(controller)
@@ -505,6 +706,9 @@ export function apply(ctx) {
     state.controllers.add(controller)
     state.rev += 1
     diag.started += 1
+    // Persist the user's words before the network call starts. The final
+    // verdict replaces this snapshot (two small writes per interjection).
+    queuePersist(state)
     state.supervisorQueue.push({ agent, items: [{ message, spoken, source: source || 'native' }], feedback, controller })
     pumpSupervisor(state)
     return true
@@ -680,7 +884,8 @@ export function apply(ctx) {
         if (state) state.closingDepth = Math.max(0, state.closingDepth - 1)
       }
     })
-    return () => {
+    return async () => {
+      historyDisposed = true
       try { offInserted && offInserted() } catch {}
       try { offClaimed && offClaimed() } catch {}
       try { offFrame && offFrame() } catch {}
@@ -693,6 +898,20 @@ export function apply(ctx) {
         state.controllers.clear()
         state.supervisorQueue.length = 0
         try { if (state.constraintSection) state.constraintSection() } catch {}
+      }
+      // Let already-durable snapshots finish and release the domain before a
+      // hot reload opens the same domain again. In-flight cards were saved when
+      // they started, so a host exit can never erase the user's interjection.
+      if (persistTasks.size) {
+        try { await Promise.allSettled([...persistTasks]) } catch {}
+      }
+      if (storageOpening) {
+        try { await storageOpening } catch {}
+      }
+      if (historyDomain) {
+        try { await historyDomain.close() } catch {}
+        historyDomain = null
+        historyTable = null
       }
     }
   }, 'dsh-live-feedback: observe running sessions')
@@ -732,6 +951,9 @@ export function apply(ctx) {
           return send(200, {
             ok: true,
             rev: state.rev,
+            // Do not let the UI flash "0 条" while the durable table is still
+            // opening. Unavailable storage simply means memory-only mode.
+            historyReady: diag.storage === 'unavailable' || (diag.storage === 'ready' && state.hydrated),
             running: !!(agent && agent.status === 'running'),
             status: agent && typeof agent.status === 'string' ? agent.status : 'unknown',
             feedback: state.feedback.map((item) => ({ ...item })),

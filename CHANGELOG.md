@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.4 — 2026-12-22
+
+### Added — the record survives the app
+
+- Feedback history is now durably stored per session through DSH's built-in `storageDomain` JSON backend (`dsh_live_feedback` → `sessions/<sessionId>.json`). Accepted interjections and final verdicts are written once each (never per stream chunk); after a DSH restart or plugin reload the original words, reply, phase, delivered/cancelled flags, stable `#N` numbers and deduplication keys come back. Unfinished records are restored explicitly as interrupted errors; turn-scoped constraints remain memory-only.
+- `▾ 收起` and the collapsed `✦ 实时反馈 N ▸` pill now live in the same bottom-left slot of the composer area. The adaptive/manual live-card controls and the bottom record button keep their places.
+- Storage failures (open/read/write) fall back to the previous in-memory live mode, surface through `/health`, and never block native steering or the main task. Invalid record files are backed up and skipped by the host storage layer.
+
+### Fixed
+
+- The first durable build tried to open domain `dsh-live-feedback`; DSH's JSON backend rejects hyphens (`invalid unit name`). The domain is now the valid slug `dsh_live_feedback`.
+- While a reload is still opening/hydrating the table, `/state` now reports `historyReady:false`; the UI waits instead of flashing `0 条`. A memory-only fallback reports ready so it cannot leave the UI blank forever.
+
+### Verified
+
+- `node --check index.js`, `node --check client.js`, and **17/17** host tests pass. New cases cover all-record retention across a simulated restart, restoration of an interrupted record as a saved error, hydration readiness, and storage failure fallback.
+- Real DSH Desktop 0.3.0-rc.4 on Windows: a live steer in an existing weekend-outing session produced `已纠偏 · 已停旧稿`; the host created a real record under `.dsh/storages/dsh_live_feedback/sessions/`. After disabling and re-enabling the plugin (fresh in-memory state), three saved records (all `continue`, all `done`) were still on disk and the UI returned with history `#3` and `反馈记录 3 条`. Earlier persisted reload also restored `#1`.
+- Collapse control and restored history were exercised in the live DSH UI. Live model verdict quality and timing remain model-dependent; file mtime is not a cloud sync or backup.
+
 ## 0.3.3 — 2026-12-21
 
 ### Added — fold it out of the way

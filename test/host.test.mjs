@@ -9,10 +9,44 @@ function userMessage(id, text, source = { kind: 'user' }) {
   return { id, role: 'user', source, content: [{ type: 'text', text }] }
 }
 
-function harness(replyFor) {
+function harness(replyFor, options = {}) {
   const handlers = new Map()
+  const backing = options.backing || new Map()
   const services = { agents: { get: (id) => env.agentById.get(id) } }
-  const env = { handlers, llmCalls: [], route: null, agentById: new Map(), promptSections: [], dispose() {} }
+  const env = { handlers, llmCalls: [], route: null, agentById: new Map(), promptSections: [], backing, opened: false, storageCloses: 0, dispose() {} }
+  if (options.storage) {
+    services.storageDomain = {
+      async open(spec) {
+        if (env.opened) throw new Error('already-open')
+        if (options.failOpen) throw new Error(options.failOpen)
+        // The JSON backend requires lowercase SQL/file-safe slugs.
+        assert.match(spec.name, /^[a-z][a-z0-9_]*$/)
+        assert.equal(spec.name, 'dsh_live_feedback')
+        assert.equal(spec.version, 1)
+        assert.equal(spec.layout, 'per-record')
+        assert.equal(spec.invalidRecords, 'backup-and-skip')
+        env.opened = true
+        return {
+          table(tableName) {
+            assert.equal(tableName, 'sessions')
+            return {
+              get(key) { return env.backing.get(key) },
+              async put(key, value) {
+                if (options.failPut) throw new Error(options.failPut)
+                const accepted = spec.tables.sessions.valueSchema.parse(JSON.parse(JSON.stringify(value)))
+                await Promise.resolve()
+                env.backing.set(key, accepted)
+              },
+            }
+          },
+          async close() {
+            env.opened = false
+            env.storageCloses += 1
+          },
+        }
+      },
+    }
+  }
   services.systemPrompt = {
     section(config) {
       env.promptSections.push(config)
@@ -53,7 +87,7 @@ function harness(replyFor) {
       const off = fn()
       if (typeof off === 'function') {
         const previous = env.dispose
-        env.dispose = () => { previous(); off() }
+        env.dispose = async () => { await previous(); await off() }
       }
     },
   }
@@ -130,8 +164,8 @@ test('package version, runtime export and /health advertise the same release', a
   assert.equal(version, manifest.version)
   const env = harness(() => 'ACTION: continue\n收到。')
   assert.equal((await env.health()).version, version)
-  assert.equal((await env.health()).version, '0.3.3')
-  env.dispose()
+  assert.equal((await env.health()).version, '0.3.4')
+  await env.dispose()
 })
 
 test('keeps every feedback record and its deduplication key for the whole session', async () => {
@@ -149,7 +183,7 @@ test('keeps every feedback record and its deduplication key for the whole sessio
   await new Promise((resolve) => setTimeout(resolve, 25))
   assert.equal((await env.health()).started, 24)
   assert.equal((await env.state()).feedback.length, 24)
-  env.dispose()
+  await env.dispose()
 })
 
 test('native running Enter/steer triggers independent supervisor and delivers an adjust directive', async () => {
@@ -188,7 +222,7 @@ test('native running Enter/steer triggers independent supervisor and delivers an
   assert.equal(state.feedback[0].action, 'adjust')
   assert.equal(state.feedback[0].reply, '收到，我会让主代理改为只核对这一项。')
   assert.equal(state.feedback[0].text, '先别做全量，只核对第 3 项。')
-  env.dispose()
+  await env.dispose()
 })
 
 test('Ctrl+Enter/queue lane is ignored: no supervisor, no extra message, original stays queued', async () => {
@@ -204,7 +238,7 @@ test('Ctrl+Enter/queue lane is ignored: no supervisor, no extra message, origina
   assert.deepEqual(env.agent.followups, [queued])
   assert.equal(env.agent.steers.length, 0)
   assert.equal((await env.state()).feedback.length, 0)
-  env.dispose()
+  await env.dispose()
 })
 
 test('idle normal sending and non-user/own injections never trigger supervisor', async () => {
@@ -223,7 +257,7 @@ test('idle normal sending and non-user/own injections never trigger supervisor',
   assert.equal(health.triggered, 0)
   assert.equal(health.started, 0)
   assert.equal(env.llmCalls.length, 0)
-  env.dispose()
+  await env.dispose()
 })
 
 test('continue verdict acknowledges without injecting a directive or cancelling', async () => {
@@ -237,7 +271,7 @@ test('continue verdict acknowledges without injecting a directive or cancelling'
   assert.equal(env.agent.steers.length, 1)
   assert.equal(env.agent.cancelCalls.length, 0)
   assert.match((await env.state()).feedback[0].reply, /主代理还在做/)
-  env.dispose()
+  await env.dispose()
 })
 
 test('stop verdict cancels current activity and steers a stop/handoff directive', async () => {
@@ -255,7 +289,7 @@ test('stop verdict cancels current activity and steers a stop/handoff directive'
   assert.match(directive, /停止当前方向/)
   assert.match(directive, /立刻停下来，不要继续删除/)
   assert.equal((await env.state()).feedback[0].action, 'stop')
-  env.dispose()
+  await env.dispose()
 })
 
 test('streamed action header is parsed correctly and malformed prose degrades safely', async () => {
@@ -278,7 +312,7 @@ test('streamed action header is parsed correctly and malformed prose degrades sa
   assert.equal(env.agent.cancelCalls.length, 0)
   assert.equal(env.agent.steers.length, 3) // two originals + one directive from the adjust verdict only
   assert.equal(env.agent.steers.filter((m) => m.content[0].text.startsWith('[实时反馈·监督建议]')).length, 1)
-  env.dispose()
+  await env.dispose()
 })
 
 test('duplicate inbox events are idempotent and supervisor errors do not touch the main task', async () => {
@@ -297,7 +331,7 @@ test('duplicate inbox events are idempotent and supervisor errors do not touch t
   const item = (await env.state()).feedback[0]
   assert.equal(item.phase, 'error')
   assert.match(item.error, /simulated model outage/)
-  env.dispose()
+  await env.dispose()
 })
 
 test('adjust + CANCEL: yes pre-empts the obsolete draft, remembers the correction, and retires it on a new turn', async () => {
@@ -353,7 +387,7 @@ test('adjust + CANCEL: yes pre-empts the obsolete draft, remembers the correctio
   assert.equal(state.constraints.length, 0)
   assert.equal(env.promptSections[0].text(), '')
   assert.equal((await env.health()).constraintsCleared, 1)
-  env.dispose()
+  await env.dispose()
   assert.equal(env.promptSections[0].retired, true)
 })
 
@@ -367,7 +401,7 @@ test('streamed CANCEL control lines never leak into the visible reply', async ()
   assert.equal(item.reply, '**以你最新一条为准**，只保留上午和傍晚。')
   assert.doesNotMatch(item.reply, /CANCEL|CAN|ye\b/i)
   assert.equal(env.agent.cancelArgs[0][1].keepInbox, true)
-  env.dispose()
+  await env.dispose()
 })
 
 test('turn-stopping awaits an in-flight verdict; adjust steers before release so the turn cannot go idle first', async () => {
@@ -406,7 +440,7 @@ test('turn-stopping awaits an in-flight verdict; adjust steers before release so
   assert.equal(state.feedback[0].delivered, true)
   assert.equal(state.feedback[0].interrupted, false)
   assert.equal(state.constraints[0].text, '停止写爬山，改成海边看日落。')
-  env.dispose()
+  await env.dispose()
 })
 
 test('rapid interjections keep separate ordered cards; supervisors run FIFO and later verdict sees earlier constraints', async () => {
@@ -464,5 +498,97 @@ test('rapid interjections keep separate ordered cards; supervisors run FIFO and 
   assert.equal(health.started, 2)
   assert.equal(health.delivered, 2)
   assert.equal(health.errors, 0)
-  env.dispose()
+  await env.dispose()
+})
+
+test('durable history survives restart: keeps all records, stable numbers, and deduplication keys', async () => {
+  const backing = new Map()
+  const firstRun = harness(() => 'ACTION: adjust\nCANCEL: no\n收到，转为只改一处。', { storage: true, backing })
+  await waitFor(async () => (await firstRun.health()).storage === 'ready')
+  const original = userMessage('persist-1', '只改这一处，别碰其他文件。')
+  firstRun.agent.steer(original)
+  await waitFor(async () => (await firstRun.health()).completed === 1)
+  await waitFor(async () => (await firstRun.health()).persistPending === 0)
+  let health = await firstRun.health()
+  assert.equal(health.persisted, 2, 'one tiny write on acceptance and one final write; never per stream chunk')
+  assert.equal(backing.get('session-test').feedback.length, 1)
+  await firstRun.dispose()
+  assert.equal(firstRun.opened, false)
+  assert.equal(firstRun.storageCloses, 1)
+
+  // A fresh plugin instance has no in-memory state, only the durable record.
+  const secondRun = harness(() => 'ACTION: continue\n收到。', { storage: true, backing })
+  await waitFor(async () => (await secondRun.health()).storage === 'ready')
+  secondRun.agent.status = 'idle'
+  let state = await secondRun.state()
+  assert.equal(state.historyReady, true)
+  assert.equal(state.feedback.length, 1)
+  assert.equal(state.feedback[0].id, 'lf-1')
+  assert.equal(state.feedback[0].text, original.content[0].text)
+  assert.equal(state.feedback[0].reply, '收到，转为只改一处。')
+  assert.equal(state.feedback[0].action, 'adjust')
+  assert.equal(state.feedback[0].phase, 'done')
+  assert.equal(state.feedback[0].delivered, true)
+  assert.equal(state.running, false, 'old transient state is not mistaken for a live turn')
+  assert.equal(state.constraints.length, 0, 'turn-scoped constraints are not resurrected')
+
+  // Replaying the durable inbox id is idempotent, and the next genuine
+  // interjection continues at #2 rather than resetting to #1.
+  secondRun.agent.steer(original)
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  assert.equal((await secondRun.state()).feedback.length, 1)
+  secondRun.agent.status = 'running'
+  secondRun.agent.steer(userMessage('persist-2', '再补一条。'))
+  await waitFor(async () => (await secondRun.health()).completed === 1)
+  await waitFor(async () => (await secondRun.health()).persistPending === 0)
+  state = await secondRun.state()
+  assert.deepEqual(state.feedback.map((item) => item.id), ['lf-1', 'lf-2'])
+  assert.deepEqual(state.feedback.map((item) => item.text), [original.content[0].text, '再补一条。'])
+  health = await secondRun.health()
+  assert.equal(health.started, 1)
+  assert.equal(health.restored, 1)
+  assert.equal(health.storage, 'ready')
+  await secondRun.dispose()
+})
+
+test('an interrupted durable record comes back as a saved error, not a spinner or lost words', async () => {
+  const backing = new Map([['session-crashed', {
+    rev: 4,
+    nextId: 8,
+    updatedAt: 1,
+    feedback: [{
+      id: 'lf-7', messageId: 'crash-7', messageIds: ['crash-7'], text: '先别发布，等我确认。', source: 'native',
+      phase: 'replying', action: null, reply: '已收到，正在判断', error: '', delivered: false, cancelled: false,
+      interrupted: false, interruptRequested: false, createdAt: 1, startedAt: 1, finishedAt: null,
+    }],
+  }]])
+  const env = harness(() => 'ACTION: continue\n收到。', { storage: true, backing })
+  await waitFor(async () => (await env.health()).storage === 'ready')
+  const state = await env.state('session-crashed')
+  assert.equal(state.historyReady, true)
+  assert.equal(state.feedback.length, 1)
+  assert.equal(state.feedback[0].text, '先别发布，等我确认。')
+  assert.equal(state.feedback[0].phase, 'error')
+  assert.match(state.feedback[0].error, /DSH 上次退出时反馈尚未完成/)
+  await waitFor(async () => (await env.health()).persistPending === 0)
+  assert.equal(backing.get('session-crashed').feedback[0].phase, 'error')
+  env.agent.id = 'session-crashed'
+  env.agentById.set(env.agent.id, env.agent)
+  env.agent.steer(userMessage('after-crash', '继续。'))
+  await waitFor(async () => (await env.health()).completed === 1)
+  assert.deepEqual((await env.state('session-crashed')).feedback.map((item) => item.id), ['lf-7', 'lf-8'])
+  await env.dispose()
+})
+
+test('storage failure degrades to in-memory live feedback without breaking the main task', async () => {
+  const env = harness(() => 'ACTION: continue\n收到。', { storage: true, failOpen: 'disk unavailable' })
+  await waitFor(async () => (await env.health()).storage === 'unavailable')
+  env.agent.steer(userMessage('fallback-1', '只问一句进度。'))
+  await waitFor(async () => (await env.health()).completed === 1)
+  const state = await env.state()
+  assert.equal(state.historyReady, true, 'memory-only fallback must not leave the UI waiting forever')
+  assert.equal(state.feedback.length, 1)
+  assert.equal(state.feedback[0].reply, '收到。')
+  assert.equal(env.agent.status, 'running')
+  await env.dispose()
 })

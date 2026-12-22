@@ -41,6 +41,7 @@
         '.lf-shell *{box-sizing:border-box}',
         '.lf-feed{display:flex;flex-direction:column;gap:8px;padding-right:2px}',
         '.lf-footer{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}',
+        '.lf-left{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}',
         '.lf-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:6px;margin-left:auto}',
         '.lf-limit{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:999px;border:1px solid rgba(125,166,255,.2);background:rgba(22,32,53,.58)}',
         '.lf-limit-btn{border:0;border-radius:999px;padding:1px 7px;background:transparent;color:#8fa3bf;font:inherit;font-size:11px;line-height:18px;cursor:pointer;transition:background .15s ease,color .15s ease}',
@@ -51,9 +52,7 @@
         '.lf-history-btn .lf-count{color:#7dd3fc;font-weight:650}',
         '.lf-toggle-btn{display:inline-flex;align-items:center;gap:4px;cursor:pointer;border:1px solid rgba(125,166,255,.2);border-radius:999px;padding:3px 10px;background:rgba(22,32,53,.58);color:#a9c5e8;font:inherit;font-size:11.5px;line-height:18px;transition:background .15s ease,color .15s ease}',
         '.lf-toggle-btn:hover{background:rgba(41,64,104,.86);color:#e0f2ff}',
-        '.lf-mini{align-self:flex-start;padding:2px 2px 0}',
-        '.lf-mini-btn{display:inline-flex;align-items:center;gap:5px;cursor:pointer;border:1px solid rgba(125,166,255,.2);border-radius:999px;padding:2px 9px;background:rgba(22,32,53,.52);color:#a9c5e8;font:inherit;font-size:11.5px;line-height:18px;transition:background .15s ease,color .15s ease}',
-        '.lf-mini-btn:hover{background:rgba(41,64,104,.86);border-color:rgba(125,211,252,.38);color:#e0f2ff}',
+        '.lf-mini{align-self:flex-start;padding:6px 2px 2px}',
         '.lf-mini-count{color:#7dd3fc;font-weight:650}',
         '.lf-mini-caret{opacity:.72}',
         '.lf-history-panel{border:1px solid rgba(125,166,255,.24);border-radius:13px;padding:9px;background:rgba(13,21,37,.82);box-shadow:0 8px 24px rgba(2,8,23,.22)}',
@@ -95,7 +94,7 @@
         var session = props.session
         var sid = (session && session.sessionId) || ''
         var propRunning = !!(session && session.running)
-        var snapState = React.useState({ feedback: [], running: false })
+        var snapState = React.useState({ feedback: [], running: false, historyReady: false })
         var snap = snapState[0]
         var setSnap = snapState[1]
         var historyOpenState = React.useState(false)
@@ -133,7 +132,10 @@
             try {
               var res = await fetch(API + '/state?sessionId=' + encodeURIComponent(sid), { cache: 'no-store' })
               var next = await res.json()
-              if (!stopped && next && next.ok) setSnap(next)
+              if (!stopped && next && next.ok) {
+                if (typeof next.historyReady === 'undefined') next.historyReady = true
+                setSnap(next)
+              }
             } catch (ignored) { /* host may still be loading */ }
             if (!stopped) timer = setTimeout(tick, 320)
           }
@@ -156,6 +158,9 @@
         }, [])
 
         if (!sid) return null
+        // The host is still opening its durable table. Showing "0 条" during
+        // that brief window looks like data loss; wait for hydration instead.
+        if (!snap.historyReady) return null
         var running = propRunning || !!snap.running
         // Cards keep their stable submission number (#n). The live window is
         // newest-first, capped at two and one by default on compact windows;
@@ -212,7 +217,7 @@
         if (collapsed) {
           return h('div', { className: 'lf-shell lf-mini' },
             h('button', {
-              type: 'button', className: 'lf-mini-btn', 'aria-expanded': 'false',
+              type: 'button', className: 'lf-toggle-btn', 'aria-expanded': 'false',
               title: '展开实时反馈（' + feedback.length + ' 条记录，不丢失）',
               onClick: function () { setCollapsed(false) }
             },
@@ -246,21 +251,25 @@
               )
             : cards.length ? h('div', { className: 'lf-feed' }, cards) : null,
           h('div', { className: 'lf-footer' },
-            running ? h('div', { className: 'lf-hint', title: '直接使用下方 DSH 原生输入框。运行时 Enter 发送即时反馈，Ctrl+Enter 保留原生排队模式。' },
-              h('span', { className: 'lf-spark' }, '✦'),
-              h('b', null, '实时反馈已接管'),
-              h('kbd', null, 'Enter'),
-              h('span', null, '即时插话'),
-              h('span', { className: 'lf-sep' }, '·'),
-              h('kbd', null, 'Ctrl+Enter'),
-              h('span', null, '原生排队')
-            ) : null,
-            h('div', { className: 'lf-actions' },
+            h('div', { className: 'lf-left' },
+              // Keep the expand/collapse toggle pinned to the lower-left in both
+              // states, so it never jumps across the footer while being used.
               feedback.length ? h('button', {
-                type: 'button', className: 'lf-toggle-btn',
+                type: 'button', className: 'lf-toggle-btn', 'aria-expanded': 'true',
                 title: '折叠实时反馈，只留一个小图标；记录仍会保留',
                 onClick: function () { setCollapsed(true); setHistoryOpen(false) }
               }, '▾ 收起') : null,
+              running ? h('div', { className: 'lf-hint', title: '直接使用下方 DSH 原生输入框。运行时 Enter 发送即时反馈，Ctrl+Enter 保留原生排队模式。' },
+                h('span', { className: 'lf-spark' }, '✦'),
+                h('b', null, '实时反馈已接管'),
+                h('kbd', null, 'Enter'),
+                h('span', null, '即时插话'),
+                h('span', { className: 'lf-sep' }, '·'),
+                h('kbd', null, 'Ctrl+Enter'),
+                h('span', null, '原生排队')
+              ) : null
+            ),
+            h('div', { className: 'lf-actions' },
               h('div', { className: 'lf-limit', role: 'group', 'aria-label': '常驻实时卡片显示数量', title: '常驻卡片数量（最多 2 条）。自动：窗口高度小于 ' + COMPACT_HEIGHT + 'px 时显示 1 条，否则 2 条；手动选择会被记住。' },
                 h('button', { type: 'button', className: 'lf-limit-btn', 'aria-pressed': limitChoice === null ? 'true' : 'false', title: '按当前窗口高度自动适配（目前 ' + autoLimit + ' 条）', onClick: function () { chooseLimit(null) } }, '自动·' + autoLimit),
                 h('button', { type: 'button', className: 'lf-limit-btn', 'aria-pressed': limitChoice === 1 ? 'true' : 'false', title: '始终只常驻显示最新的 1 条', onClick: function () { chooseLimit(1) } }, '1'),
