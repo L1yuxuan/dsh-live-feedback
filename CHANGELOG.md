@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.0 — 2026-12-22
+
+### Added — completion notices that stay with the original feedback
+
+- When a running user explicitly asks to be told the result after the work is done, the supervisor records `FOLLOWUP: yes` without stopping the main task. The immediate card shows an amber `◷ 追加通知 · 待发送` badge and an indented `同一线程 · 追加通知` with a live status. No extra feedback number or immediate model call is created.
+- At the original turn's closing boundary, DSH's awaited `agent/turn-stopping` hook first waits for active supervision, then runs one bounded independent notification call using the current conversation model. The notice reads the final visible result, later corrections, and still-active constraints; it reports a concise result or an honest failure instead of inventing completion.
+- Notice states flow `waiting → thinking → replying → done|error`. The badge and nested thread update in place (`待发送 / 整理中 / 写入中 / 已送达 / 失败`), notices are searchable with their parent feedback, and a completed notice marks the parent active so it returns to the top of the newest-first live cards. Manual folding is still respected.
+- Notices are persisted inside their parent feedback record. Completed notices survive reload/restart, and an interrupted notice is restored as an explicit error with any partial text retained. Failure never fails the main task and never cancels it.
+- Added a privacy-safe feature illustration (`assets/demo-live-feedback.png`), reproducible from `scripts/render-demo.py` with Pillow; the image contains fictional UI copy only. Declared it in `screenshots.json`, embedded it in the README and marketplace copy, and refreshed listing text and package description for v0.4.0.
+
+### Verified
+
+- **32/32 automated tests pass**: 22 host tests plus 10 browser-control tests, including deferred notice scheduling, nested threads, streaming control-line stripping, failure isolation and durable recovery.
+- **Live Windows DSH check**: in an existing weekend-outing session, a native Enter mid-run asked to append a completion notice. The card first showed `追加通知 · 待发送`, then updated after the main task ended to `追加通知 · 已送达` with the notice body. The on-disk record confirmed one feedback root and one `done` notice.
+
 ## 0.3.7 — 2026-12-22
 
 ### Changed — quiet sessions start folded, active histories keep the full hint

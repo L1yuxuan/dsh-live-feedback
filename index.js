@@ -12,7 +12,7 @@
 import { randomUUID } from 'node:crypto'
 
 export const name = 'dsh-live-feedback'
-export const version = '0.3.7'
+export const version = '0.4.0'
 export const inject = ['webServer', 'agents', 'storageDomain']
 
 const VERSION = version
@@ -21,6 +21,8 @@ const OWN_PREFIX = '[实时反馈·用户插话] '
 const DIRECTIVE_PREFIX = '[实时反馈·监督建议] '
 const OLD_INLINE_PREFIX = '【修改要求｜请基于当前任务继续执行，不要改变任务目标】'
 const SUPERVISOR_TIMEOUT_MS = 45000
+const NOTIFICATION_TIMEOUT_MS = 30000
+const MAX_NOTIFICATION_CHARS = 1800
 const MAX_CONSTRAINTS = 8
 const MAX_CONSTRAINT_CHARS = 4000
 const CONSTRAINT_SECTION = 'dsh-live-feedback:active-constraints'
@@ -68,10 +70,21 @@ continue 或 stop 不需要输出 CANCEL 行。
 
 反馈要求：先直接回应用户，让对方感到被听见；再说明你判断主代理接下来该怎么做。短、具体、自然，1～3 句话，不堆术语，不复述整段用户原文，不编造主代理已经完成的操作。不要说已修改文件、已完成新稿或已经中止任务；实际取消/交付由插件执行。若你把“是否理解”的疑问误判成纠偏，会造成无谓中止。
 
+如果用户明确要求“完成/写完后告诉我结果”“好了叫我”“稍后通知我”等需要延迟告知的事，可以登记一条追加通知；普通提问、纠偏、催促进度或闲聊不要登记。登记时在控制行写 FOLLOWUP: yes，并在给用户的即时反馈里说明会在主代理完成这次工作后追加通知；还没完成的事不要提前说已完成。不登记时写 FOLLOWUP: no。每条插话最多登记一条追加通知。
+
 严格按以下纯文本格式输出，不要 Markdown 代码块，不要输出其他标签：
 ACTION: continue|adjust|stop
-CANCEL: yes|no        ← 仅 adjust 时写这一行；其余动作直接写反馈
+FOLLOWUP: yes|no      ← 仅当用户明确要求完成后追加通知时写 yes；否则 no
+CANCEL: yes|no        ← 仅 adjust 时可写这一行
 （这里写给用户看的反馈，可以换行；ACTION 必须第一行）`
+
+const NOTIFICATION_PROMPT = `你是 DeepSeek Harness 的「实时反馈」监督员。你之前收到用户插话时，答应在主代理完成这次工作后追加一条通知。现在主代理已经把这次工作做到可以收尾，请写这条追加通知。你不使用工具、不亲自执行任务。
+
+只输出给用户看的通知正文，中文、自然、具体，1～3 句话，不写标题、ACTION、代码块，不报内部轮次或步骤编号。
+- 先说结果或结论，再给最有用的关键信息；不要只说“已完成”，也不要重复整段长文。
+- 依据主代理最终实际交付的内容和状态。没有完成或被叫停就如实说明，不能编造成功。
+- 若中间用户又发过其他插话，只采用最终仍然有效的要求；若后来的要求改变了原结果，要明确说最终以最新要求为准。若原提醒已被取消或已无必要，用一句话说明，不要发过期内容。
+- 不要声称自己修改了文件或执行了操作；这些都是主代理做的。`
 
 function textOf(message) {
   const content = message && message.content
@@ -136,18 +149,21 @@ function parseVerdict(raw) {
   const finish = (action, tail) => {
     let rest = tail.replace(/^\n+/, '')
     let cancel = null
-    for (let i = 0; i < 2; i++) {
-      const control = rest.match(/^(?:\*\*|`)?[ \t]*(?:CANCEL|INTERRUPT)[ \t]*(?:\*\*|`)?[ \t]*[:：][ \t]*(?:\*\*|`)?[ \t]*(yes|no|true|false|是|否)(?:\*\*|`)?[ \t]*(?:\n|$)/i)
+    let followup = false
+    for (let i = 0; i < 4; i++) {
+      const control = rest.match(/^(?:\*\*|`)?[ \t]*(CANCEL|INTERRUPT|FOLLOWUP)[ \t]*(?:\*\*|`)?[ \t]*[:：][ \t]*(?:\*\*|`)?[ \t]*(yes|no|true|false|是|否)(?:\*\*|`)?[ \t]*(?:\n|$)/i)
       if (!control) break
-      cancel = ['yes', 'true', '是'].includes(control[1].toLowerCase())
+      const truthy = ['yes', 'true', '是'].includes(control[2].toLowerCase())
+      if (control[1].toUpperCase() === 'FOLLOWUP') followup = truthy
+      else cancel = truthy
       rest = rest.slice(control[0].length).replace(/^\n+/, '')
     }
-    // A streamed control header may be incomplete. Never flash "CAN" or
-    // "CANCEL: ye" as if it were part of the user-facing reply.
-    if (!cancel && rest && !rest.includes('\n') && /^(?:\*\*|`)?[ \t]*(?:C|CA|CAN|CANC|CANCE|CANCEL|I|IN|INT|INTE|INTER|INTERR|INTERRU|INTERRUP|INTERRUPT)[ \t]*(?:\*\*|`)?[ \t]*(?:[:：].*)?$/i.test(rest)) {
-      return { action, cancel: null, reply: '' }
+    // A streamed control line may be incomplete. Never flash "FOLL" or
+    // "FOLLOWUP: ye" as if it were part of the user-facing reply.
+    if (rest && !rest.includes('\n') && looksLikeControlPrefix(rest)) {
+      return { action, cancel, followup, reply: '' }
     }
-    return { action, cancel, reply: rest.trim() }
+    return { action, cancel, followup, reply: rest.trim() }
   }
   // Only spaces/tabs may follow the colon on the protocol line. Do not use
   // \s* here: it would swallow the newline and the first line of the reply.
@@ -156,14 +172,30 @@ function parseVerdict(raw) {
     return finish(first[1].toLowerCase(), source.slice(first[0].length))
   }
   const pendingHeader = /^(?:\*\*|`)?\s*(?:ACTION|VERDICT)\b/i.test(source) && !source.includes('\n')
-  if (pendingHeader) return { action: null, cancel: null, reply: '' }
+  if (pendingHeader) return { action: null, cancel: null, followup: false, reply: '' }
   const tagged = source.match(/ACTION[ \t]*[:：][ \t]*(continue|adjust|stop)\b/i)
   if (tagged) {
     const action = tagged[1].toLowerCase()
     const rest = source.replace(/^.*?ACTION[ \t]*[:：][ \t]*(?:continue|adjust|stop)\b[^\n]*(?:\n|$)/i, '')
     return finish(action, rest)
   }
-  return { action: null, cancel: null, reply: source.trim() }
+  return { action: null, cancel: null, followup: false, reply: source.trim() }
+}
+
+function looksLikeControlPrefix(value) {
+  let rest = String(value || '').replace(/^(?:\*\*|`)?[ \t]*/, '').toUpperCase()
+  if (!rest) return true
+  for (const name of ['CANCEL', 'INTERRUPT', 'FOLLOWUP']) {
+    if (name.startsWith(rest)) return true
+    if (!rest.startsWith(name)) continue
+    let tail = rest.slice(name.length).replace(/^(?:\*\*|`)?[ \t]*/, '')
+    if (!tail) return true
+    if (tail[0] !== ':' && tail[0] !== '：') continue
+    tail = tail.slice(1).replace(/^(?:\*\*|`)?[ \t]*/, '')
+    if (!tail) return true
+    if (['YES', 'NO', 'TRUE', 'FALSE', '是', '否'].some((word) => word.startsWith(tail))) return true
+  }
+  return false
 }
 
 function directiveText(action, spoken, reply, interrupted = false) {
@@ -202,6 +234,11 @@ export function apply(ctx) {
     preempted: 0,
     constraintsRemembered: 0,
     constraintsCleared: 0,
+    notificationsScheduled: 0,
+    notificationsStarted: 0,
+    notificationsCompleted: 0,
+    notificationsErrors: 0,
+    notificationBarrierWaits: 0,
     constraintSections: 0,
     constraintSectionErrors: 0,
     barrierWaits: 0,
@@ -223,6 +260,7 @@ export function apply(ctx) {
   const storageDomain = ctx.storageDomain ?? (typeof ctx.get === 'function' ? ctx.get('storageDomain') : null)
 
   function cloneFeedback(item) {
+    const notifications = Array.isArray(item.notifications) ? item.notifications.map(cloneNotification) : []
     return {
       id: item.id,
       messageId: item.messageId,
@@ -237,8 +275,23 @@ export function apply(ctx) {
       cancelled: !!item.cancelled,
       interrupted: !!item.interrupted,
       interruptRequested: !!item.interruptRequested,
+      followupRequested: !!item.followupRequested,
       createdAt: item.createdAt,
       startedAt: item.startedAt ?? null,
+      finishedAt: item.finishedAt ?? null,
+      notifications,
+    }
+  }
+
+  function cloneNotification(item) {
+    return {
+      id: item.id,
+      phase: item.phase,
+      reply: item.reply ?? '',
+      error: item.error ?? '',
+      createdAt: item.createdAt,
+      startedAt: item.startedAt ?? null,
+      updatedAt: item.updatedAt ?? item.createdAt,
       finishedAt: item.finishedAt ?? null,
     }
   }
@@ -308,6 +361,16 @@ export function apply(ctx) {
         item.phase = 'error'
         item.error = item.reply ? 'DSH 上次退出时反馈尚未完成；已保留原话和已收到的部分回复。' : 'DSH 上次退出时反馈尚未完成；已保留你的原话，可再次插话重试。'
         item.finishedAt = item.finishedAt || Date.now()
+        repaired = true
+      }
+      for (const notice of item.notifications) {
+        if (notice.phase === 'done' || notice.phase === 'error') continue
+        notice.phase = 'error'
+        notice.error = notice.reply
+          ? 'DSH 上次退出时追加通知尚未完成；已保留已收到的部分通知。'
+          : 'DSH 上次退出时这条追加通知还未发出。原即时反馈仍已保留；如需最终结果，请再次询问。'
+        notice.finishedAt = notice.finishedAt || Date.now()
+        notice.updatedAt = Date.now()
         repaired = true
       }
       restored.push(item)
@@ -387,6 +450,8 @@ export function apply(ctx) {
         byMessage: new Map(),
         controllers: new Set(),
         tasks: new Set(),
+        notificationTask: null,
+        notificationTasks: new Set(),
         supervisorQueue: [],
         runningSupervisor: false,
         activity: null,
@@ -398,6 +463,7 @@ export function apply(ctx) {
         pendingDirectiveId: null,
         pendingContinuationMessageId: null,
         closingDepth: 0,
+        boundarySteered: false,
         constraintSection: null,
         constraintSectionError: '',
         lastStatus: 'idle',
@@ -490,6 +556,145 @@ export function apply(ctx) {
     if (feedback.reply && feedback.reply.length > 6000) feedback.reply = feedback.reply.slice(-6000)
   }
 
+  function publishNotification(state, feedback, notice, patch) {
+    Object.assign(notice, patch)
+    notice.updatedAt = Date.now()
+    state.rev += 1
+    if (notice.reply && notice.reply.length > MAX_NOTIFICATION_CHARS) notice.reply = notice.reply.slice(0, MAX_NOTIFICATION_CHARS)
+  }
+
+  function scheduleNotification(state, feedback) {
+    if (!Array.isArray(feedback.notifications)) feedback.notifications = []
+    if (feedback.notifications.length) return false
+    const now = Date.now()
+    feedback.notifications.push({
+      id: feedback.id + '-n1',
+      phase: 'waiting',
+      reply: '',
+      error: '',
+      createdAt: now,
+      startedAt: null,
+      updatedAt: now,
+      finishedAt: null,
+    })
+    diag.notificationsScheduled += 1
+    return true
+  }
+
+  function waitingNotifications(state) {
+    let count = 0
+    for (const item of state.feedback) {
+      for (const notice of item.notifications || []) if (notice.phase === 'waiting') count += 1
+    }
+    return count
+  }
+
+  async function sendNotification(agent, state, feedback, notice, controller) {
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, NOTIFICATION_TIMEOUT_MS)
+    try {
+      const llm = ctx.get('llm') ?? ctx.llm
+      if (!llm || typeof llm.stream !== 'function') throw new Error('LLM 服务不可用')
+      const selection = agent.model && typeof agent.model.current === 'function' ? agent.model.current() : null
+      if (!selection || !selection.provider || !selection.model) throw new Error('无法取得当前会话模型')
+
+      const origin = state.feedback.indexOf(feedback)
+      const later = origin >= 0 ? state.feedback.slice(origin + 1) : []
+      const laterLines = later.map((item) => {
+        const match = /^lf-(\d+)$/.exec(item.id || '')
+        return `#${match ? match[1] : '?'} 用户插话：${clip(item.text, 360)}；当时的即时反馈：${clip(item.reply, 240)}`
+      })
+      const visible = state.activity && state.activity.text ? clip(state.activity.text, 1600) : '（没有捕获到最后的文本片段；以上下文记录为准。）'
+      const history = toMessages(agent)
+      const ordinalMatch = /^lf-(\d+)$/.exec(feedback.id || '')
+      const prompt = [
+        '【追加通知任务】',
+        `原反馈 #${ordinalMatch ? ordinalMatch[1] : '?'} 的提交序号保持不变。`,
+        `用户当时插话：${feedback.text}`,
+        `你当时的即时反馈：${feedback.reply}`,
+        '',
+        laterLines.length ? '【之后用户又发过这些插话（按发生顺序；与这次的原始提醒区分开）】' : '【之后用户没有再发其他插话】',
+        ...laterLines,
+        '',
+        state.constraints.length ? '【目前仍然有效的较新要求】' : '',
+        ...state.constraints.map((item) => `- ${clip(item.text, 360)}`),
+        '',
+        '【主代理最近会话记录（从旧到新）】',
+        ...(history.length ? history : ['（暂无历史文本）']),
+        '',
+        '【主代理最后可见输出片段】',
+        visible,
+        '',
+        '请只输出现在要追加给用户的通知正文。',
+      ].filter((line, index, all) => line !== '' || (index > 0 && all[index - 1] !== '')).join('\n')
+
+      publishNotification(state, feedback, notice, { phase: 'thinking', startedAt: Date.now() })
+      let raw = ''
+      let finish = null
+      for await (const chunk of llm.stream({
+        provider: selection.provider,
+        model: selection.model,
+        system: NOTIFICATION_PROMPT,
+        messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+        maxTokens: 420,
+        signal: controller.signal,
+      })) {
+        if (!chunk) continue
+        if (chunk.type === 'text-delta' && typeof chunk.text === 'string') {
+          raw += chunk.text
+          publishNotification(state, feedback, notice, { phase: 'replying', reply: raw.trim() })
+        } else if (chunk.type === 'finish') {
+          finish = chunk.reason || null
+        }
+      }
+      if (timedOut) throw new Error('追加通知生成超时')
+      if (finish && finish.kind !== 'stop' && finish.kind !== 'max-tokens') {
+        const why = finish.failure && (finish.failure.message || finish.failure.code)
+        throw new Error('监督模型未正常结束：' + (why || finish.kind || '未知原因'))
+      }
+      const text = raw.trim()
+      if (!text) throw new Error('监督员没有返回追加通知正文')
+      publishNotification(state, feedback, notice, { phase: 'done', reply: text, finishedAt: Date.now() })
+      queuePersist(state)
+      diag.notificationsCompleted += 1
+    } catch (error) {
+      const message = timedOut ? '追加通知生成超时；主任务不受影响，可以再次询问结果。' : String(error && error.message ? error.message : error)
+      publishNotification(state, feedback, notice, { phase: 'error', error: message, finishedAt: Date.now() })
+      queuePersist(state)
+      diag.notificationsErrors += 1
+      diag.lastError = 'notification: ' + message
+    } finally {
+      clearTimeout(timer)
+      state.controllers.delete(controller)
+    }
+  }
+
+  function startNotifications(agent, state) {
+    if (state.notificationTask) return state.notificationTask
+    const task = (async () => {
+      for (const feedback of state.feedback) {
+        for (const notice of feedback.notifications || []) {
+          if (notice.phase !== 'waiting') continue
+          const controller = new AbortController()
+          state.controllers.add(controller)
+          diag.notificationsStarted += 1
+          await sendNotification(agent, state, feedback, notice, controller)
+        }
+      }
+    })().catch((error) => {
+      diag.lastError = 'notification task: ' + String(error && error.message ? error.message : error)
+    }).finally(() => {
+      state.notificationTask = null
+      state.notificationTasks.delete(task)
+    })
+    state.notificationTask = task
+    state.notificationTasks.add(task)
+    return task
+  }
+
   async function supervise(agent, batch, state, feedback, controller) {
     const items = batch.items
     const numbered = items.length === 1 ? items[0].spoken : items.map((item, index) => `${index + 1}. ${item.spoken}`).join('\n')
@@ -568,6 +773,7 @@ export function apply(ctx) {
       }
       let parsed = parseVerdict(raw)
       let action = parsed.action
+      const wantsFollowup = parsed.followup === true
       let reply = parsed.reply.trim()
       if (!action) {
         // Be conservative if a model ignores the first-line protocol: never
@@ -576,6 +782,7 @@ export function apply(ctx) {
         reply = reply || raw.trim()
       }
       if (!reply) reply = action === 'stop' ? '收到，已请求叫停当前执行。' : action === 'adjust' ? '收到，已把这条反馈交给主代理下一步处理。' : '收到你的插话，主代理仍在继续当前任务。'
+      const notificationScheduled = wantsFollowup ? scheduleNotification(state, feedback) : false
       const result = {
         phase: 'done',
         action,
@@ -584,6 +791,7 @@ export function apply(ctx) {
         cancelled: false,
         interruptRequested: false,
         interrupted: false,
+        followupRequested: notificationScheduled,
         finishedAt: Date.now(),
       }
       // adjust + CANCEL: yes aborts obsolete in-flight generation only; the
@@ -631,6 +839,7 @@ export function apply(ctx) {
           if (typeof agent.steer === 'function') agent.steer(directive)
           else agent.followup(directive)
           result.delivered = true
+          if (state.closingDepth > 0) state.boundarySteered = true
           diag.delivered += 1
         }
       } catch (deliveryError) {
@@ -697,6 +906,8 @@ export function apply(ctx) {
       delivered: false,
       cancelled: false,
       interrupted: false,
+      followupRequested: false,
+      notifications: [],
       createdAt: now,
       startedAt: now,
       finishedAt: null,
@@ -866,16 +1077,30 @@ export function apply(ctx) {
         // another step in the same turn instead of ending it. continue/error
         // finish without steering, so the boundary releases normally.
         state.closingDepth += 1
+        state.boundarySteered = false
         let waited = false
-        while (state.tasks.size || state.supervisorQueue.length) {
-          if (!state.tasks.size && state.supervisorQueue.length) pumpSupervisor(state)
-          const pending = [...state.tasks]
-          if (!pending.length) break
+        const hold = async (promises) => {
+          if (!promises.length) return
           if (!waited) {
             waited = true
             diag.barrierWaits += 1
           }
-          await Promise.allSettled(pending)
+          await Promise.allSettled(promises)
+        }
+        for (let round = 0; round < 2; round++) {
+          while (state.tasks.size || state.supervisorQueue.length) {
+            if (!state.tasks.size && state.supervisorQueue.length) pumpSupervisor(state)
+            const pending = [...state.tasks]
+            if (!pending.length) break
+            await hold(pending)
+          }
+          // A steer may reopen the agent. The next boundary must be judged
+          // again from fresh state rather than treated as a completed close.
+          if (state.boundarySteered) break
+          if (!waitingNotifications(state)) break
+          const notices = startNotifications(agent, state)
+          if (notices) await hold([notices])
+          if (!notices) break
         }
         if (waited) diag.barrierReleases += 1
       } catch (error) {

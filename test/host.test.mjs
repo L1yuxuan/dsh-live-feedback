@@ -59,12 +59,16 @@ function harness(replyFor, options = {}) {
       const raw = replyFor(request, env.llmCalls.length)
       return (async function* () {
         const pieces = Array.isArray(await raw) ? await raw : [await raw]
+        let finished = false
         for (const piece of pieces) {
           if (piece instanceof Error) throw piece
-          if (typeof piece === 'object' && piece && piece.type) yield piece
+          if (typeof piece === 'object' && piece && piece.type === 'finish') {
+            finished = true
+            yield piece
+          } else if (typeof piece === 'object' && piece && piece.type) yield piece
           else yield { type: 'text-delta', text: String(piece) }
         }
-        yield { type: 'finish', reason: { kind: 'stop' } }
+        if (!finished) yield { type: 'finish', reason: { kind: 'stop' } }
       })()
     },
   }
@@ -164,7 +168,7 @@ test('package version, runtime export and /health advertise the same release', a
   assert.equal(version, manifest.version)
   const env = harness(() => 'ACTION: continue\n收到。')
   assert.equal((await env.health()).version, version)
-  assert.equal((await env.health()).version, '0.3.7')
+  assert.equal((await env.health()).version, '0.4.0')
   await env.dispose()
 })
 
@@ -591,4 +595,197 @@ test('storage failure degrades to in-memory live feedback without breaking the m
   assert.equal(state.feedback[0].reply, '收到。')
   assert.equal(env.agent.status, 'running')
   await env.dispose()
+})
+
+test('FOLLOWUP: yes schedules one completion notice on the same root and holds the close barrier until it is ready', async () => {
+  let releaseNotice
+  const env = harness((request) => {
+    if (request.maxTokens === 420) {
+      return new Promise((resolve) => {
+        releaseNotice = () => resolve([
+          '写完了。最终交付的是约 150 字的海边日落版，已按你后来缩短篇幅的要求处理。',
+          { type: 'finish', reason: { kind: 'stop' } },
+        ])
+      })
+    }
+    return 'ACTION: adjust\nCANCEL: no\nFOLLOWUP: yes\n明白，改成 150 字；写完后我会把最终结果追加通知给你。'
+  })
+  env.agent.steer(userMessage('notify-1', '写完后请把最终结果告诉我。'))
+  await waitFor(async () => (await env.health()).completed === 1)
+  let state = await env.state()
+  assert.equal(state.feedback.length, 1)
+  assert.equal(state.feedback[0].id, 'lf-1')
+  assert.equal(state.feedback[0].reply, '明白，改成 150 字；写完后我会把最终结果追加通知给你。')
+  assert.equal(state.feedback[0].followupRequested, true)
+  assert.equal(state.feedback[0].notifications.length, 1)
+  assert.equal(state.feedback[0].notifications[0].id, 'lf-1-n1')
+  assert.equal(state.feedback[0].notifications[0].phase, 'waiting')
+  assert.equal(env.llmCalls.length, 1, 'asking for a future notice does not spend a second call immediately')
+
+  let closed = false
+  const stopping = env.agent.stopping().then(() => { closed = true })
+  await waitFor(() => typeof releaseNotice === 'function')
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  assert.equal(closed, false, 'the main turn must not be allowed to close before its promised follow-up is produced')
+  state = await env.state()
+  assert.equal(state.feedback[0].notifications[0].phase, 'thinking')
+  assert.equal(state.feedback[0].reply, '明白，改成 150 字；写完后我会把最终结果追加通知给你。', 'generating the notice never rewrites the immediate reply')
+  assert.equal(env.llmCalls[1].maxTokens, 420)
+  assert.match(env.llmCalls[1].messages[0].content[0].text, /用户当时插话：写完后请把最终结果告诉我/)
+
+  releaseNotice()
+  await stopping
+  assert.equal(closed, true)
+  state = await env.state()
+  assert.equal(state.feedback.length, 1, 'the follow-up is nested, never a new top-level feedback card')
+  assert.equal(state.feedback[0].id, 'lf-1')
+  assert.equal(state.feedback[0].notifications[0].phase, 'done')
+  assert.match(state.feedback[0].notifications[0].reply, /最终交付的是约 150 字/)
+  assert.equal(state.feedback[0].notifications[0].id, 'lf-1-n1')
+  const health = await env.health()
+  assert.equal(health.notificationsScheduled, 1)
+  assert.equal(health.notificationsCompleted, 1)
+  assert.equal(health.barrierWaits, 1)
+  await env.dispose()
+})
+
+test('multiple promised notices stay nested under their own roots and earlier roots see later corrections', async () => {
+  const env = harness((request, call) => {
+    if (request.maxTokens !== 420) {
+      return `ACTION: continue\nFOLLOWUP: yes\n收到第 ${call} 条，先按计划做，结束后通知。`
+    }
+    const prompt = request.messages[0].content[0].text
+    return prompt.includes('原反馈 #1')
+      ? ['通知 #1：最终版本已缩短为 150 字，保留海边日落主题。']
+      : ['通知 #2：150 字版本已经完成并交付。']
+  })
+  env.agent.steer(userMessage('multi-1', '写完请告诉我最终结果。'))
+  await waitFor(async () => (await env.health()).completed === 1)
+  env.agent.steer(userMessage('multi-2', '另外改成 150 字，写完后也告诉我。'))
+  await waitFor(async () => (await env.health()).completed === 2)
+  let state = await env.state()
+  assert.deepEqual(state.feedback.map((item) => item.id), ['lf-1', 'lf-2'])
+  assert.deepEqual(state.feedback.map((item) => item.notifications[0].id), ['lf-1-n1', 'lf-2-n1'])
+  assert.equal(state.feedback[0].notifications[0].phase, 'waiting')
+  assert.equal(state.feedback[1].notifications[0].phase, 'waiting')
+  assert.equal(env.llmCalls.length, 2)
+
+  await env.agent.stopping()
+  state = await env.state()
+  assert.equal(env.llmCalls.length, 4)
+  assert.equal(state.feedback[0].notifications[0].phase, 'done')
+  assert.equal(state.feedback[1].notifications[0].phase, 'done')
+  assert.match(state.feedback[0].notifications[0].reply, /缩短为 150 字/)
+  assert.match(state.feedback[1].notifications[0].reply, /150 字版本已经完成/)
+  const firstPrompt = env.llmCalls[2].messages[0].content[0].text
+  const secondPrompt = env.llmCalls[3].messages[0].content[0].text
+  assert.match(firstPrompt, /原反馈 #1/)
+  assert.match(firstPrompt, /之后用户又发过这些插话/)
+  assert.match(firstPrompt, /#2 用户插话：另外改成 150 字/)
+  assert.match(secondPrompt, /原反馈 #2/)
+  assert.match(secondPrompt, /之后用户没有再发其他插话/)
+  assert.equal(state.feedback[0].notifications[0].reply.includes('通知 #2'), false)
+  await env.dispose()
+})
+
+test('follow-up control lines are stripped while streaming; no request and malformed prose remain safe', async () => {
+  let calls = 0
+  const env = harness(() => {
+    calls += 1
+    if (calls === 1) return [
+      'ACTION: continue\nCANCEL: n', 'o\nFOLLOWUP: ye', 's\n', '收', '到，正在处理中。',
+      { type: 'finish', reason: { kind: 'stop' } },
+    ]
+    return 'ACTION: continue\nCANCEL: no\nFOLLOWUP: no\n收到。'
+  })
+  env.agent.steer(userMessage('stream-control-1', '先继续，不需要完成后再提醒。'))
+  await waitFor(async () => (await env.health()).completed === 1)
+  let state = await env.state()
+  assert.equal(state.feedback[0].reply, '收到，正在处理中。', 'partial CANCEL/FOLLOWUP headers never leak into visible text')
+  assert.equal(state.feedback[0].notifications.length, 1)
+  assert.equal(state.feedback[0].notifications[0].phase, 'waiting')
+  await env.agent.stopping()
+  assert.equal(env.llmCalls.length, 2, 'only the explicit yes scheduled a notice')
+
+  env.agent.steer(userMessage('stream-control-2', '这条不要求追加。'))
+  await waitFor(async () => (await env.health()).completed === 2)
+  state = await env.state()
+  assert.equal(state.feedback[1].reply, '收到。')
+  assert.equal(state.feedback[1].followupRequested, false)
+  assert.equal(state.feedback[1].notifications.length, 0)
+  assert.equal(env.llmCalls.length, 3, 'FOLLOWUP: no never invokes the notifier')
+  await env.dispose()
+})
+
+test('a failed or malformed final notice is shown as notice error, keeps the immediate reply, and never cancels the main task', async () => {
+  let release
+  const env = harness((request) => {
+    if (request.maxTokens !== 420) return 'ACTION: continue\nFOLLOWUP: yes\n收到，做完告诉你最终结果。'
+    return new Promise((resolve) => { release = () => resolve([
+      { type: 'text-delta', text: '已写到一半，但' },
+      { type: 'finish', reason: { kind: 'error', failure: { message: '通知模型断开' } } },
+    ]) })
+  })
+  env.agent.steer(userMessage('notice-fail', '做完请通知我。'))
+  await waitFor(async () => (await env.health()).completed === 1)
+  const stopping = env.agent.stopping()
+  await waitFor(() => typeof release === 'function')
+  release()
+  await stopping
+  const state = await env.state()
+  const notice = state.feedback[0].notifications[0]
+  assert.equal(notice.phase, 'error')
+  assert.match(notice.error, /通知模型断开/)
+  assert.equal(notice.reply, '已写到一半，但', 'partial final notice is kept instead of lost')
+  assert.equal(state.feedback[0].phase, 'done')
+  assert.equal(state.feedback[0].reply, '收到，做完告诉你最终结果。')
+  assert.equal(state.feedback[0].action, 'continue')
+  assert.equal(env.agent.cancelCalls.length, 0)
+  assert.equal((await env.health()).notificationsErrors, 1)
+  await env.dispose()
+})
+
+test('completed notices and an interrupted notice both survive a restart with the right state', async () => {
+  const backing = new Map()
+  const replyFor = (request) => request.maxTokens === 420
+    ? '最终稿已经完成，共 150 字，仍保留海边日落主题。'
+    : 'ACTION: continue\nFOLLOWUP: yes\n收到，完成时告诉你结果。'
+  const firstRun = harness(replyFor, { storage: true, backing })
+  await waitFor(async () => (await firstRun.health()).storage === 'ready')
+  firstRun.agent.steer(userMessage('durable-notice', '写完告诉我。'))
+  await waitFor(async () => (await firstRun.health()).completed === 1)
+  await firstRun.agent.stopping()
+  await waitFor(async () => (await firstRun.health()).persistPending === 0)
+  const saved = backing.get('session-test')
+  assert.equal(saved.feedback[0].notifications[0].phase, 'done')
+  await firstRun.dispose()
+
+  const secondRun = harness(replyFor, { storage: true, backing })
+  await waitFor(async () => (await secondRun.health()).storage === 'ready')
+  const restored = await secondRun.state()
+  assert.equal(restored.feedback[0].id, 'lf-1')
+  assert.equal(restored.feedback[0].notifications[0].id, 'lf-1-n1')
+  assert.equal(restored.feedback[0].notifications[0].phase, 'done')
+  assert.match(restored.feedback[0].notifications[0].reply, /150 字/)
+  assert.equal(secondRun.llmCalls.length, 0, 'a delivered notice is never re-generated on restart')
+  await secondRun.dispose()
+
+  const interruptedBacking = new Map([['session-interrupted-notice', {
+    rev: 3, nextId: 2, updatedAt: 1,
+    feedback: [{
+      id: 'lf-1', messageId: 'interrupt-n1', messageIds: ['interrupt-n1'], text: '做完告诉我。', source: 'native',
+      phase: 'done', action: 'continue', reply: '收到，做完告诉你。', followupRequested: true,
+      notifications: [{ id: 'lf-1-n1', phase: 'replying', reply: '已经写好了', error: '', createdAt: 1, startedAt: 2, updatedAt: 2, finishedAt: null }],
+      error: '', delivered: false, cancelled: false, interrupted: false, interruptRequested: false, createdAt: 1, startedAt: 1, finishedAt: 2,
+    }],
+  }]])
+  const thirdRun = harness(replyFor, { storage: true, backing: interruptedBacking })
+  await waitFor(async () => (await thirdRun.health()).storage === 'ready')
+  const interrupted = await thirdRun.state('session-interrupted-notice')
+  assert.equal(interrupted.feedback[0].reply, '收到，做完告诉你。')
+  assert.equal(interrupted.feedback[0].notifications[0].phase, 'error')
+  assert.match(interrupted.feedback[0].notifications[0].error, /追加通知尚未完成/)
+  assert.equal(interrupted.feedback[0].notifications[0].reply, '已经写好了')
+  assert.equal(thirdRun.llmCalls.length, 0)
+  await thirdRun.dispose()
 })

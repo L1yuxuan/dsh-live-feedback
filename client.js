@@ -19,6 +19,7 @@
       var h = React.createElement
       var LABELS = { continue: '继续执行', adjust: '已纠偏', stop: '已叫停旧方向' }
       var COLORS = { continue: '#7dd3fc', adjust: '#fbbf24', stop: '#fb7185' }
+      var NOTICE_LABELS = { waiting: '待发送', thinking: '整理中', replying: '写入中', done: '已送达', error: '失败' }
       // No countdown, no manual dismissal, no hunting by scroll. The live
       // window is newest-first. Auto adapts to one/two by viewport height;
       // the user can pin any exact visible-card count from 1 through 5.
@@ -80,7 +81,20 @@
         '.lf-done .lf-dot{background:#4ade80;box-shadow:0 0 0 4px rgba(74,222,128,.12)}',
         '.lf-error .lf-dot{background:#fb7185;box-shadow:0 0 0 4px rgba(251,113,133,.12)}',
         '.lf-title{font-weight:650;letter-spacing:.02em;color:#dbeafe;font-size:12.5px}',
-        '.lf-badge{margin-left:auto;font-size:11.5px;font-weight:650;padding:2px 9px;border-radius:999px;border:1px solid currentColor;opacity:.94}',
+        '.lf-badges{margin-left:auto;display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:5px}',
+        '.lf-badge{font-size:11.5px;font-weight:650;padding:2px 9px;border-radius:999px;border:1px solid currentColor;opacity:.94;white-space:nowrap}',
+        '.lf-notify-badge{color:#7dd3fc;background:rgba(56,189,248,.09)}',
+        '.lf-notify-badge.lf-n-done{color:#5eead4;background:rgba(45,212,191,.1)}',
+        '.lf-notify-badge.lf-n-error{color:#fda4af;background:rgba(251,113,133,.09)}',
+        '.lf-thread{margin:9px 1px 1px 3px;padding:8px 10px 8px 11px;border-left:2px solid rgba(125,211,252,.58);border-radius:0 10px 10px 0;background:rgba(56,189,248,.065)}',
+        '.lf-n-done .lf-thread{border-left-color:rgba(94,234,212,.68);background:rgba(45,212,191,.07)}',
+        '.lf-n-error .lf-thread{border-left-color:rgba(251,113,133,.55);background:rgba(251,113,133,.06)}',
+        '.lf-thread-head{display:flex;align-items:center;gap:6px;color:#8fdcf7;font-size:11.5px;font-weight:650;line-height:18px;margin-bottom:3px}',
+        '.lf-thread-arrow{font-size:14px;line-height:16px;opacity:.9}',
+        '.lf-thread-state{margin-left:auto;font-weight:500;opacity:.8}',
+        '.lf-thread-reply{color:#f1f5ff;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.6}',
+        '.lf-thread-note{color:#88a2c4;font-size:11px;line-height:17px;margin-top:4px}',
+        '.lf-notice-error{color:#fda4af;font-size:12px;line-height:18px;white-space:pre-wrap;overflow-wrap:anywhere}',
         '.lf-quote{color:#aebcd2;font-size:12.5px;white-space:pre-wrap;overflow-wrap:anywhere;border-left:2px solid rgba(125,166,255,.38);padding-left:8px;margin-bottom:6px;max-height:78px;overflow-y:auto}',
         '.lf-reply{color:#f1f5ff;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13.5px}',
         '.lf-note{color:#8fa3bf;font-size:11.5px;margin-top:6px}',
@@ -105,12 +119,18 @@
         var queryState = React.useState('')
         var query = queryState[0]
         var setQuery = queryState[1]
-        // null = follow the session's sensible default; false/true = the
-        // user's explicit choice for this visit. A session with no feedback
-        // starts as the compact pill, while persisted/current feedback opens.
-        var collapsedState = React.useState(null)
-        var collapsedChoice = collapsedState[0]
+        // Every visit to a conversation starts as the compact pill. The
+        // expanded/folded choice belongs to this visit only, not to the
+        // conversation and not to DSH as a whole.
+        var collapsedState = React.useState(true)
+        var collapsed = collapsedState[0]
         var setCollapsed = collapsedState[1]
+        // A manual fold stays folded when a new answer arrives. The automatic
+        // fold on switching sessions may reopen for genuinely new feedback.
+        var foldedByHandState = React.useState(false)
+        var foldedByHand = foldedByHandState[0]
+        var setFoldedByHand = foldedByHandState[1]
+        var seenRef = React.useRef({ sid: null, count: 0, noticeSignature: '' })
         var choiceState = React.useState(readLimitChoice)
         var limitChoice = choiceState[0]
         var setLimitChoice = choiceState[1]
@@ -131,6 +151,11 @@
 
         React.useEffect(function () {
           if (!sid) return
+          // Never expose the previous conversation's snapshot while the new
+          // one is loading; it belongs to a different session window.
+          setSnap(function (previous) {
+            return previous.sid === sid ? previous : { sid: sid, feedback: [], running: false, historyReady: false }
+          })
           var stopped = false
           var timer = 0
           async function tick() {
@@ -139,6 +164,7 @@
               var next = await res.json()
               if (!stopped && next && next.ok) {
                 if (typeof next.historyReady === 'undefined') next.historyReady = true
+                next.sid = sid
                 setSnap(next)
               }
             } catch (ignored) { /* host may still be loading */ }
@@ -151,8 +177,29 @@
         React.useEffect(function () {
           setHistoryOpen(false)
           setQuery('')
-          setCollapsed(null)
+          setCollapsed(true)
+          setFoldedByHand(false)
         }, [sid])
+
+        var snapFeedbackCount = snap && Array.isArray(snap.feedback) ? snap.feedback.length : 0
+        var snapNoticeSignature = (snap && Array.isArray(snap.feedback) ? snap.feedback : []).map(function (item) {
+          return (item.notifications || []).map(function (notice) {
+            return [notice.id, notice.phase, (notice.reply || '').length, (notice.error || '').length].join(':')
+          }).join(',')
+        }).join('|')
+        React.useEffect(function () {
+          if (!sid || !snap.historyReady || snap.sid !== sid) return
+          var previous = seenRef.current
+          if (previous.sid !== sid) {
+            // Existing history is the baseline, not a reason to reopen after
+            // switching back. Only feedback received during this visit opens.
+            seenRef.current = { sid: sid, count: snapFeedbackCount, noticeSignature: snapNoticeSignature }
+            return
+          }
+          var hasNewActivity = snapFeedbackCount > previous.count || snapNoticeSignature !== previous.noticeSignature
+          if (hasNewActivity && collapsed && !foldedByHand) setCollapsed(false)
+          seenRef.current = { sid: sid, count: snapFeedbackCount, noticeSignature: snapNoticeSignature }
+        }, [sid, snap.sid, snap.historyReady, snapFeedbackCount, snapNoticeSignature, collapsed, foldedByHand])
 
         React.useEffect(function () {
           if (typeof window === 'undefined') return
@@ -171,9 +218,15 @@
         // newest-first; Auto shows up to two, or the user pins 1–5. Older
         // cards never expire and remain under the feedback-record button.
         var feedback = snap.feedback || []
-        var collapsed = collapsedChoice === null ? feedback.length === 0 : collapsedChoice
         var visibleLimit = limitChoice === null ? autoLimit : limitChoice
-        var visibleCards = feedback.slice(-visibleLimit).reverse()
+        // A root card keeps its original #n for its whole life. When a
+        // completion notice arrives on an older root, that thread moves to the
+        // live window's top by activity time rather than creating a new card.
+        var orderedFeedback = feedback.slice().sort(function (a, b) {
+          return activityAt(b) - activityAt(a) || numericId(b) - numericId(a)
+        })
+        var visibleCards = orderedFeedback.slice(0, visibleLimit)
+        var totalNotices = feedback.reduce(function (sum, item) { return sum + (item.notifications || []).length }, 0)
         function chooseLimit(next) {
           setLimitChoice(next)
           try {
@@ -185,8 +238,51 @@
           var found = /^lf-(\d+)$/.exec(String(item.id || ''))
           return found ? ' #' + found[1] : ''
         }
+        function numericId(item) {
+          var found = /^lf-(\d+)$/.exec(String(item && item.id || ''))
+          return found ? Number(found[1]) : 0
+        }
+        function activityAt(item) {
+          var latest = Number(item.finishedAt || item.createdAt || 0)
+          var notices = item.notifications || []
+          for (var i = 0; i < notices.length; i++) {
+            var notice = notices[i]
+            latest = Math.max(latest, Number(notice.updatedAt || notice.finishedAt || notice.createdAt || 0))
+          }
+          return latest
+        }
+        function noticeBadgeText(notice) {
+          var prefix = notice.phase === 'done' ? '✓ ' : notice.phase === 'error' ? '! ' : '◷ '
+          return prefix + '追加通知 · ' + (NOTICE_LABELS[notice.phase] || NOTICE_LABELS.waiting)
+        }
+        function makeNotice(item, notice) {
+          var phase = notice.phase || 'waiting'
+          var rows = []
+          if (phase === 'waiting') {
+            rows.push(h('div', { key: 'wait', className: 'lf-wait' }, '已登记，主代理完成后会在这里追加最终结果', h('i'), h('i'), h('i')))
+          } else if (phase === 'thinking') {
+            rows.push(h('div', { key: 'wait', className: 'lf-wait' }, '主代理正在收尾，监督员正在整理最终结果', h('i'), h('i'), h('i')))
+          } else if (phase === 'replying') {
+            rows.push(h('div', { key: 'reply', className: 'lf-thread-reply' }, notice.reply || '正在写入追加通知…'))
+          } else if (phase === 'done') {
+            rows.push(h('div', { key: 'reply', className: 'lf-thread-reply' }, notice.reply))
+            rows.push(h('div', { key: 'note', className: 'lf-thread-note' }, '这是主代理完成后追加的结果；仍属于上面这条反馈，不是新的插话。'))
+          } else if (phase === 'error') {
+            if (notice.reply) rows.push(h('div', { key: 'reply', className: 'lf-thread-reply' }, notice.reply))
+            rows.push(h('div', { key: 'error', className: 'lf-notice-error' }, notice.error || '追加通知失败；原即时反馈仍然保留。'))
+          }
+          return h('div', { key: notice.id || 'notice', className: 'lf-thread lf-n-' + phase },
+            h('div', { className: 'lf-thread-head' },
+              h('span', { className: 'lf-thread-arrow', 'aria-hidden': 'true' }, '↳'),
+              h('span', null, '同一线程 · 追加通知'),
+              h('span', { className: 'lf-thread-state' }, NOTICE_LABELS[phase] || NOTICE_LABELS.waiting)
+            ),
+            ...rows
+          )
+        }
         function makeCard(item) {
           var phase = item.phase
+          var notices = Array.isArray(item.notifications) ? item.notifications : []
           var label = phase === 'done' ? (item.action === 'adjust' && item.interrupted ? '已纠偏 · 已停旧稿' : (LABELS[item.action] || '已反馈')) : phase === 'error' ? '反馈失败' : phase === 'replying' ? '即时回应' : '正在分析'
           var color = phase === 'done' ? (COLORS[item.action] || '#86efac') : phase === 'error' ? '#fb7185' : '#7dd3fc'
           var note = ''
@@ -196,26 +292,40 @@
             else note = '已立即反馈；没有额外打断，原任务继续。'
             if (item.delivered) note += ' 若与更早的纠偏冲突，以你最新一条为准。'
           }
+          var topBadges = [
+            h('span', { key: 'action', className: 'lf-badge', style: { color: color } }, label)
+          ]
+          notices.forEach(function (notice) {
+            var nphase = notice.phase || 'waiting'
+            topBadges.push(h('span', {
+              key: notice.id || 'notice', className: 'lf-badge lf-notify-badge lf-n-' + nphase,
+              title: '这条反馈登记了完成后追加通知：' + (NOTICE_LABELS[nphase] || NOTICE_LABELS.waiting)
+            }, noticeBadgeText(notice)))
+          })
           return h('div', { key: item.id, className: 'lf-card lf-' + phase },
             h('div', { className: 'lf-top' },
               h('span', { className: 'lf-dot' }),
               h('span', { className: 'lf-title' }, '实时反馈' + orderOf(item)),
-              h('span', { className: 'lf-badge', style: { color: color } }, label)
+              h('div', { className: 'lf-badges' }, topBadges)
             ),
             h('div', { className: 'lf-quote' }, '你：' + item.text),
             phase === 'thinking' ? h('div', { className: 'lf-wait' }, '监督员正在读你的插话', h('i'), h('i'), h('i')) : null,
             phase === 'replying' ? h('div', { className: 'lf-reply' }, item.reply || '正在组织回应…') : null,
             phase === 'done' ? h('div', { className: 'lf-reply' }, item.reply) : null,
             phase === 'error' ? h('div', { className: 'lf-error-text' }, item.error || '监督调用失败') : null,
-            note ? h('div', { className: 'lf-note' }, note) : null
+            note ? h('div', { className: 'lf-note' }, note) : null,
+            notices.length ? h('div', { className: 'lf-notices' }, notices.map(function (notice) { return makeNotice(item, notice) })) : null
           )
         }
         var cards = visibleCards.map(makeCard)
         var searchTerms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
-        var filteredCards = feedback.slice().reverse().filter(function (item) {
+        var filteredCards = orderedFeedback.filter(function (item) {
           if (!searchTerms.length) return true
           var status = item.phase === 'done' ? (LABELS[item.action] || '') : item.phase === 'error' ? '反馈失败' : '正在分析 即时回应'
-          var haystack = ['实时反馈' + orderOf(item), status, item.text || '', item.reply || '', item.error || ''].join('\n').toLowerCase()
+          var noticeSearch = (item.notifications || []).map(function (notice) {
+            return ['追加通知', NOTICE_LABELS[notice.phase] || '', notice.reply || '', notice.error || ''].join(' ')
+          }).join('\n')
+          var haystack = ['实时反馈' + orderOf(item), status, item.text || '', item.reply || '', item.error || '', noticeSearch].join('\n').toLowerCase()
           return searchTerms.every(function (term) { return haystack.indexOf(term) !== -1 })
         }).map(makeCard)
 
@@ -224,7 +334,7 @@
             h('button', {
               type: 'button', className: 'lf-toggle-btn', 'aria-expanded': 'false',
               title: feedback.length ? '展开实时反馈（' + feedback.length + ' 条记录，不丢失）' : '展开实时反馈（暂无记录，可查看按键提示）',
-              onClick: function () { setCollapsed(false) }
+              onClick: function () { setCollapsed(false); setFoldedByHand(false) }
             },
               h('span', { className: 'lf-spark' }, '✦'),
               h('span', null, '实时反馈'),
@@ -247,7 +357,7 @@
                   query ? h('button', { type: 'button', className: 'lf-clear', title: '清空搜索', onClick: function () { setQuery('') } }, '清空') : null
                 ),
                 h('div', { className: 'lf-history-meta' },
-                  h('span', null, searchTerms.length ? '找到 ' + filteredCards.length + ' 条，共 ' + feedback.length + ' 条' : '本会话共 ' + feedback.length + ' 条反馈'),
+                  h('span', null, (searchTerms.length ? '找到 ' + filteredCards.length + ' 条，共 ' + feedback.length + ' 条' : '本会话共 ' + feedback.length + ' 条反馈') + (totalNotices ? ' · ' + totalNotices + ' 条追加通知' : '')),
                   h('span', null, '最新的在最上面')
                 ),
                 filteredCards.length
@@ -262,7 +372,7 @@
               h('button', {
                 type: 'button', className: 'lf-toggle-btn', 'aria-expanded': 'true',
                 title: '折叠实时反馈，只留一个小图标；记录仍会保留',
-                onClick: function () { setCollapsed(true); setHistoryOpen(false) }
+                onClick: function () { setCollapsed(true); setFoldedByHand(true); setHistoryOpen(false) }
               }, '▾ 收起'),
               h('div', { className: 'lf-hint', title: '直接使用下方 DSH 原生输入框。工作时 Enter 发送即时反馈，Ctrl+Enter 保留原生排队模式；空闲时 Enter 正常发送。只有收起面板时才隐藏这条提示。' },
                 h('span', { className: 'lf-spark' }, '✦'),
@@ -291,7 +401,7 @@
                 title: historyOpen ? '收起反馈记录，回到常驻实时卡片' : '打开全部反馈记录，可以滚动翻阅和搜索',
                 onClick: function () {
                   if (historyOpen) setHistoryOpen(false)
-                  else { setCollapsed(false); setHistoryOpen(true) }
+                  else { setCollapsed(false); setFoldedByHand(false); setHistoryOpen(true) }
                 }
               },
                 h('span', null, historyOpen ? '收起记录' : '⌕ 反馈记录'),
