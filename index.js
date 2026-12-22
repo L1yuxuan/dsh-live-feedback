@@ -12,7 +12,7 @@
 import { randomUUID } from 'node:crypto'
 
 export const name = 'dsh-live-feedback'
-export const version = '0.4.1'
+export const version = '0.5.0'
 export const inject = ['webServer', 'agents', 'storageDomain']
 
 const VERSION = version
@@ -23,6 +23,7 @@ const OLD_INLINE_PREFIX = '【修改要求｜请基于当前任务继续执行�
 const SUPERVISOR_TIMEOUT_MS = 45000
 const NOTIFICATION_TIMEOUT_MS = 30000
 const MAX_NOTIFICATION_CHARS = 1800
+const MAX_NOTIFICATIONS = 10
 const MAX_CONSTRAINTS = 8
 const MAX_CONSTRAINT_CHARS = 4000
 const CONSTRAINT_SECTION = 'dsh-live-feedback:active-constraints'
@@ -59,7 +60,7 @@ const SYSTEM_PROMPT = `你是 DeepSeek Harness 的「实时反馈」监督员。
 先问自己一个问题：如果主代理完全按旧计划继续并交付，会不会违背用户最新这句话？只做表面关键词判断是不对的。
 
 决策口径：
-- continue：用户没有提出改变当前任务目标或交付的新要求。其中包括：询问进度/是否完成、催一下、确认、鼓励、致谢、闲聊；询问“你懂我意思吗/听懂没/明不明白/在吗”等要求复述或确认理解的话；解释自己刚才的说法、追问刚才为何那样做、质疑归因或插件是否有效。对这些话，反馈应先准确复述你理解到的用户意图，或直接回答，不要凭空新增任务，也不要声称已改计划。带有“改一下/停/不要”等字面词但实质上只是疑问、评价或要求解释的，仍通常是 continue。
+- continue：用户没有提出改变当前任务目标或交付的新要求。其中包括：询问进度/是否完成、催一下、确认、鼓励、致谢、闲聊；询问“你懂我意思吗/听懂没/明不明白/在吗”等要求复述或确认理解的话；解释自己刚才的说法、追问刚才为何那样做、质疑归因或插件是否有效。对这些话，反馈要直接给出有用回应，不要复述用户的问题、不要用“你是在问……”开头，不要只把问题转交给主代理，不要凭空新增任务，也不要声称已改计划。若是询问进度或当前状态，按下面“进度询问”规则输出。带有“改一下/停/不要”等字面词但实质上只是疑问、评价或要求解释的，仍通常是 continue。
 - adjust：用户提出了明确的新要求、纠正或补充约束，主代理必须改变当前做法或交付才能满足。包括改变方向、主题、结论、长度、格式、对象、范围，补充硬约束，或指出必须改正的错误。若新话与旧要求冲突，新话优先。不要因为消息带 [演示/自动输入/测试] 等前缀就忽略实质要求；也不要因为它是“演示”就擅自暂停主任务。
 - stop：用户明确要求立刻停止、取消、不要再继续当前行动；或当前动作与其明确要求根本冲突且继续会造成伤害。拿不准是否 stop 时不要 stop；有明确新方向时优先 adjust。
 
@@ -68,13 +69,20 @@ const SYSTEM_PROMPT = `你是 DeepSeek Harness 的「实时反馈」监督员。
 - CANCEL: no：只是追加一个与现稿不冲突的约束，或小补充、小细节，当前工作大部分仍可保留，下一步合并即可。拿不准是否需要废掉当前工作时选 no。
 continue 或 stop 不需要输出 CANCEL 行。
 
-反馈要求：先直接回应用户，让对方感到被听见；再说明你判断主代理接下来该怎么做。短、具体、自然，1～3 句话，不堆术语，不复述整段用户原文，不编造主代理已经完成的操作。不要说已修改文件、已完成新稿或已经中止任务；实际取消/交付由插件执行。若你把“是否理解”的疑问误判成纠偏，会造成无谓中止。
+反馈要求：先直接回应用户，让对方感到被听见；再说明你判断主代理接下来该怎么做。短、具体、自然，1～3 句话，不堆术语，不要复述用户的提问或原话，不编造主代理已经完成的操作。不要说已修改文件、已完成新稿或已经中止任务；实际取消/交付由插件执行。若你把“是否理解”的疑问误判成纠偏，会造成无谓中止。
 
-如果用户明确要求“完成/写完后告诉我结果”“好了叫我”“稍后通知我”等需要延迟告知的事，可以登记一条追加通知；普通提问、纠偏、催促进度或闲聊不要登记。登记时在控制行写 FOLLOWUP: yes，并在给用户的即时反馈里说明会在主代理完成这次工作后追加通知；还没完成的事不要提前说已完成。不登记时写 FOLLOWUP: no。每条插话最多登记一条追加通知。
+进度询问（用户问“到哪一步了/测试了吗/为什么还没做/是否完成”等）：ACTION 用 continue，并在控制行写 PROGRESS: yes。
+- 如果【最近会话】或【主代理当前活动】中已经出现主代理确认过的阶段进展，就直接说当前真实进展，不编造尚未发生的事，不报内部轮次/步骤编号。
+- 如果还没有可确认的新进展，只给一句安抚等待的话，例如“收到，还在处理，目前没有新的阶段结果；有真实进展我会更新在这张卡上。”不要复述用户的问题，不要让主代理“来说明”，不要预测还要多久。
+- 插件会在主代理出现新的阶段回复时，用该回复覆盖这张卡上等待中的文字。所以这张卡的回复可以简短，不必写成最终答复。
+- 不是询问进度/当前状态时写 PROGRESS: no。
+
+追加通知：如果用户明确要求“完成/写完后告诉我结果”“好了叫我”“稍后通知我”等延迟告知，在 FOLLOWUP 写 1；若用户在一次插话里明确要求多个未来节点分别通知（例如“修好告诉我、上传 GitHub 后再告诉我”），按用户明确的节点数量写 2～10（同一条反馈最多 10 条追加通知），插件会在后续阶段进展与完成时依次追加；普通进度询问、纠偏、催促或闲聊写 0。用户没有明确说数量或只说“多告诉我几次”时，按可辨认的节点最多估 3 条，不要凭空把上限写满。登记了追加通知时，在即时反馈里说明会在后续节点/完成后追加通知；还没完成的事不要提前说已完成。进度询问本身不算要求追加通知，除非用户同时明确说了“完成后告诉我”。
 
 严格按以下纯文本格式输出，不要 Markdown 代码块，不要输出其他标签：
 ACTION: continue|adjust|stop
-FOLLOWUP: yes|no      ← 仅当用户明确要求完成后追加通知时写 yes；否则 no
+FOLLOWUP: 0～10 的整数 ← 仅当用户明确要求追加通知时写节点数量；否则 0
+PROGRESS: yes|no      ← 仅当用户询问进度或当前状态时写 yes；否则 no
 CANCEL: yes|no        ← 仅 adjust 时可写这一行
 （这里写给用户看的反馈，可以换行；ACTION 必须第一行）`
 
@@ -83,7 +91,15 @@ const NOTIFICATION_PROMPT = `你是 DeepSeek Harness 的「实时反馈」监督
 只输出给用户看的通知正文，中文、自然、具体，1～3 句话，不写标题、ACTION、代码块，不报内部轮次或步骤编号。
 - 先说结果或结论，再给最有用的关键信息；不要只说“已完成”，也不要重复整段长文。
 - 依据主代理最终实际交付的内容和状态。没有完成或被叫停就如实说明，不能编造成功。
+- 若同一条反馈之前已经追加过通知，不要重复它们说过的内容。
 - 若中间用户又发过其他插话，只采用最终仍然有效的要求；若后来的要求改变了原结果，要明确说最终以最新要求为准。若原提醒已被取消或已无必要，用一句话说明，不要发过期内容。
+- 不要声称自己修改了文件或执行了操作；这些都是主代理做的。`
+
+const MILESTONE_NOTIFICATION_PROMPT = `你是 DeepSeek Harness 的「实时反馈」监督员。你之前收到用户插话时，答应在同一个线程里，于主代理到达某个阶段节点时追加通知。现在主代理刚刚给出了新的阶段进展，但整个任务可能尚未结束。你不使用工具、不亲自执行任务。
+
+只输出给用户看的追加通知正文，中文、自然、具体，1～3 句话，不写标题、ACTION、代码块，不报内部轮次或步骤编号。
+- 只依据已经确认的阶段进展，说明刚刚发生的节点、关键结果或阻塞；不要提前说整个任务全部完成，除非上下文明确已经全部完成。
+- 不要复述用户原话；如果同一条反馈之前已经追加过通知，不要重复它们说过的话。
 - 不要声称自己修改了文件或执行了操作；这些都是主代理做的。`
 
 function textOf(message) {
@@ -149,21 +165,28 @@ function parseVerdict(raw) {
   const finish = (action, tail) => {
     let rest = tail.replace(/^\n+/, '')
     let cancel = null
-    let followup = false
-    for (let i = 0; i < 4; i++) {
-      const control = rest.match(/^(?:\*\*|`)?[ \t]*(CANCEL|INTERRUPT|FOLLOWUP)[ \t]*(?:\*\*|`)?[ \t]*[:：][ \t]*(?:\*\*|`)?[ \t]*(yes|no|true|false|是|否)(?:\*\*|`)?[ \t]*(?:\n|$)/i)
+    let followupCount = 0
+    let progress = false
+    for (let i = 0; i < 5; i++) {
+      const control = rest.match(/^(?:\*\*|`)?[ \t]*(CANCEL|INTERRUPT|FOLLOWUP|PROGRESS)[ \t]*(?:\*\*|`)?[ \t]*[:：][ \t]*(?:\*\*|`)?[ \t]*(yes|no|true|false|是|否|[0-9]+)(?:\*\*|`)?[ \t]*(?:\n|$)/i)
       if (!control) break
-      const truthy = ['yes', 'true', '是'].includes(control[2].toLowerCase())
-      if (control[1].toUpperCase() === 'FOLLOWUP') followup = truthy
+      const controlName = control[1].toUpperCase()
+      const value = control[2].toLowerCase()
+      const truthy = ['yes', 'true', '是'].includes(value)
+      if (controlName === 'FOLLOWUP') {
+        followupCount = /^[0-9]+$/.test(value) ? Math.max(0, Math.min(MAX_NOTIFICATIONS, Number(value))) : (truthy ? 1 : 0)
+      } else if (controlName === 'PROGRESS') {
+        progress = truthy
+      }
       else cancel = truthy
       rest = rest.slice(control[0].length).replace(/^\n+/, '')
     }
     // A streamed control line may be incomplete. Never flash "FOLL" or
     // "FOLLOWUP: ye" as if it were part of the user-facing reply.
     if (rest && !rest.includes('\n') && looksLikeControlPrefix(rest)) {
-      return { action, cancel, followup, reply: '' }
+      return { action, cancel, followupCount, progress, reply: '' }
     }
-    return { action, cancel, followup, reply: rest.trim() }
+    return { action, cancel, followupCount, progress, reply: rest.trim() }
   }
   // Only spaces/tabs may follow the colon on the protocol line. Do not use
   // \s* here: it would swallow the newline and the first line of the reply.
@@ -172,20 +195,20 @@ function parseVerdict(raw) {
     return finish(first[1].toLowerCase(), source.slice(first[0].length))
   }
   const pendingHeader = /^(?:\*\*|`)?\s*(?:ACTION|VERDICT)\b/i.test(source) && !source.includes('\n')
-  if (pendingHeader) return { action: null, cancel: null, followup: false, reply: '' }
+  if (pendingHeader) return { action: null, cancel: null, followupCount: 0, progress: false, reply: '' }
   const tagged = source.match(/ACTION[ \t]*[:：][ \t]*(continue|adjust|stop)\b/i)
   if (tagged) {
     const action = tagged[1].toLowerCase()
     const rest = source.replace(/^.*?ACTION[ \t]*[:：][ \t]*(?:continue|adjust|stop)\b[^\n]*(?:\n|$)/i, '')
     return finish(action, rest)
   }
-  return { action: null, cancel: null, followup: false, reply: source.trim() }
+  return { action: null, cancel: null, followupCount: 0, progress: false, reply: source.trim() }
 }
 
 function looksLikeControlPrefix(value) {
   let rest = String(value || '').replace(/^(?:\*\*|`)?[ \t]*/, '').toUpperCase()
   if (!rest) return true
-  for (const name of ['CANCEL', 'INTERRUPT', 'FOLLOWUP']) {
+  for (const name of ['CANCEL', 'INTERRUPT', 'FOLLOWUP', 'PROGRESS']) {
     if (name.startsWith(rest)) return true
     if (!rest.startsWith(name)) continue
     let tail = rest.slice(name.length).replace(/^(?:\*\*|`)?[ \t]*/, '')
@@ -193,6 +216,7 @@ function looksLikeControlPrefix(value) {
     if (tail[0] !== ':' && tail[0] !== '：') continue
     tail = tail.slice(1).replace(/^(?:\*\*|`)?[ \t]*/, '')
     if (!tail) return true
+    if (/^[0-9]+$/.test(tail)) return true
     if (['YES', 'NO', 'TRUE', 'FALSE', '是', '否'].some((word) => word.startsWith(tail))) return true
   }
   return false
@@ -237,7 +261,9 @@ export function apply(ctx) {
     notificationsScheduled: 0,
     notificationsStarted: 0,
     notificationsCompleted: 0,
+    notificationsSkipped: 0,
     notificationsErrors: 0,
+    progressUpdates: 0,
     notificationBarrierWaits: 0,
     constraintSections: 0,
     constraintSectionErrors: 0,
@@ -270,12 +296,18 @@ export function apply(ctx) {
       phase: item.phase,
       action: item.action ?? null,
       reply: item.reply ?? '',
+      initialReply: item.initialReply ?? '',
       error: item.error ?? '',
       delivered: !!item.delivered,
       cancelled: !!item.cancelled,
       interrupted: !!item.interrupted,
       interruptRequested: !!item.interruptRequested,
       followupRequested: !!item.followupRequested,
+      progressWatch: !!item.progressWatch,
+      progressUpdatedAt: item.progressUpdatedAt ?? null,
+      progressCount: Number.isSafeInteger(item.progressCount) ? item.progressCount : 0,
+      progressTurn: item.progressTurn ?? null,
+      progressEndedAt: item.progressEndedAt ?? null,
       createdAt: item.createdAt,
       startedAt: item.startedAt ?? null,
       finishedAt: item.finishedAt ?? null,
@@ -286,6 +318,7 @@ export function apply(ctx) {
   function cloneNotification(item) {
     return {
       id: item.id,
+      kind: item.kind === 'milestone' ? 'milestone' : 'completion',
       phase: item.phase,
       reply: item.reply ?? '',
       error: item.error ?? '',
@@ -361,6 +394,12 @@ export function apply(ctx) {
         item.phase = 'error'
         item.error = item.reply ? 'DSH 上次退出时反馈尚未完成；已保留原话和已收到的部分回复。' : 'DSH 上次退出时反馈尚未完成；已保留你的原话，可再次插话重试。'
         item.finishedAt = item.finishedAt || Date.now()
+        repaired = true
+      }
+      if (item.progressWatch && item.progressEndedAt == null) {
+        // A progress watch belongs to the turn that created it. After a host
+        // restart no further stage frames arrive for that old turn.
+        item.progressEndedAt = Date.now()
         repaired = true
       }
       for (const notice of item.notifications) {
@@ -563,22 +602,30 @@ export function apply(ctx) {
     if (notice.reply && notice.reply.length > MAX_NOTIFICATION_CHARS) notice.reply = notice.reply.slice(0, MAX_NOTIFICATION_CHARS)
   }
 
-  function scheduleNotification(state, feedback) {
+  function scheduleNotifications(state, feedback, count) {
     if (!Array.isArray(feedback.notifications)) feedback.notifications = []
-    if (feedback.notifications.length) return false
+    const requested = Math.max(0, Math.min(MAX_NOTIFICATIONS, Number(count) || 0))
+    if (!requested) return 0
+    const existing = feedback.notifications.length
+    const slots = Math.max(0, Math.min(requested, MAX_NOTIFICATIONS - existing))
+    if (!slots) return 0
     const now = Date.now()
-    feedback.notifications.push({
-      id: feedback.id + '-n1',
-      phase: 'waiting',
-      reply: '',
-      error: '',
-      createdAt: now,
-      startedAt: null,
-      updatedAt: now,
-      finishedAt: null,
-    })
-    diag.notificationsScheduled += 1
-    return true
+    for (let i = 0; i < slots; i++) {
+      const ordinal = existing + i + 1
+      feedback.notifications.push({
+        id: feedback.id + '-n' + ordinal,
+        kind: i === slots - 1 ? 'completion' : 'milestone',
+        phase: 'waiting',
+        reply: '',
+        error: '',
+        createdAt: now,
+        startedAt: null,
+        updatedAt: now,
+        finishedAt: null,
+      })
+      diag.notificationsScheduled += 1
+    }
+    return slots
   }
 
   function waitingNotifications(state) {
@@ -589,7 +636,8 @@ export function apply(ctx) {
     return count
   }
 
-  async function sendNotification(agent, state, feedback, notice, controller) {
+  async function sendNotification(agent, state, feedback, notice, controller, context = {}) {
+    const milestone = notice.kind === 'milestone' || context.kind === 'milestone'
     let timedOut = false
     const timer = setTimeout(() => {
       timedOut = true
@@ -607,14 +655,24 @@ export function apply(ctx) {
         const match = /^lf-(\d+)$/.exec(item.id || '')
         return `#${match ? match[1] : '?'} 用户插话：${clip(item.text, 360)}；当时的即时反馈：${clip(item.reply, 240)}`
       })
+      const priorNotices = (feedback.notifications || [])
+        .filter((item) => item !== notice && item.phase === 'done' && item.reply)
+        .map((item) => `- ${clip(item.reply, 240)}`)
+      const progressText = context.progressText ? clip(context.progressText, 1600) : ''
       const visible = state.activity && state.activity.text ? clip(state.activity.text, 1600) : '（没有捕获到最后的文本片段；以上下文记录为准。）'
       const history = toMessages(agent)
       const ordinalMatch = /^lf-(\d+)$/.exec(feedback.id || '')
       const prompt = [
-        '【追加通知任务】',
+        milestone ? '【阶段追加通知任务】' : '【追加通知任务】',
         `原反馈 #${ordinalMatch ? ordinalMatch[1] : '?'} 的提交序号保持不变。`,
         `用户当时插话：${feedback.text}`,
-        `你当时的即时反馈：${feedback.reply}`,
+        `你当时的即时反馈：${feedback.initialReply || feedback.reply}`,
+        '',
+        milestone ? '【这是同一条反馈的阶段通知；主代理可能还没有全部完成】' : '',
+        milestone ? '【主代理刚刚给出的阶段进展】' : '',
+        milestone ? (progressText || '（请依据最近会话记录中最新出现的阶段进展判断。）') : '',
+        priorNotices.length ? '【同一条反馈已经追加过的通知（避免重复）】' : '',
+        ...priorNotices,
         '',
         laterLines.length ? '【之后用户又发过这些插话（按发生顺序；与这次的原始提醒区分开）】' : '【之后用户没有再发其他插话】',
         ...laterLines,
@@ -637,7 +695,7 @@ export function apply(ctx) {
       for await (const chunk of llm.stream({
         provider: selection.provider,
         model: selection.model,
-        system: NOTIFICATION_PROMPT,
+        system: milestone ? MILESTONE_NOTIFICATION_PROMPT : NOTIFICATION_PROMPT,
         messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
         maxTokens: 420,
         signal: controller.signal,
@@ -661,7 +719,9 @@ export function apply(ctx) {
       queuePersist(state)
       diag.notificationsCompleted += 1
     } catch (error) {
-      const message = timedOut ? '追加通知生成超时；主任务不受影响，可以再次询问结果。' : String(error && error.message ? error.message : error)
+      const message = timedOut
+        ? (milestone ? '阶段追加通知生成超时；主任务不受影响。' : '追加通知生成超时；主任务不受影响，可以再次询问结果。')
+        : String(error && error.message ? error.message : error)
       publishNotification(state, feedback, notice, { phase: 'error', error: message, finishedAt: Date.now() })
       queuePersist(state)
       diag.notificationsErrors += 1
@@ -678,10 +738,20 @@ export function apply(ctx) {
       for (const feedback of state.feedback) {
         for (const notice of feedback.notifications || []) {
           if (notice.phase !== 'waiting') continue
+          if (notice.kind === 'milestone') {
+            publishNotification(state, feedback, notice, {
+              phase: 'skipped',
+              error: '主代理本轮没有再出现对应的阶段节点；这条追加通知未生成。',
+              finishedAt: Date.now(),
+            })
+            queuePersist(state)
+            diag.notificationsSkipped += 1
+            continue
+          }
           const controller = new AbortController()
           state.controllers.add(controller)
           diag.notificationsStarted += 1
-          await sendNotification(agent, state, feedback, notice, controller)
+          await sendNotification(agent, state, feedback, notice, controller, {})
         }
       }
     })().catch((error) => {
@@ -693,6 +763,88 @@ export function apply(ctx) {
     state.notificationTask = task
     state.notificationTasks.add(task)
     return task
+  }
+
+  function startMilestoneNotifications(agent, state, progressText) {
+    for (const feedback of state.feedback) {
+      const notice = (feedback.notifications || []).find((item) => item.kind === 'milestone' && item.phase === 'waiting')
+      if (!notice) continue
+      const controller = new AbortController()
+      state.controllers.add(controller)
+      diag.notificationsStarted += 1
+      const task = (async () => {
+        try {
+          await sendNotification(agent, state, feedback, notice, controller, { kind: 'milestone', progressText })
+        } catch (error) {
+          diag.lastError = 'milestone notification task: ' + String(error && error.message ? error.message : error)
+        } finally {
+          state.notificationTasks.delete(task)
+        }
+      })()
+      state.notificationTasks.add(task)
+    }
+  }
+
+  function progressFromFrame(agent, state, frame) {
+    if (!frame || frame.type !== 'end') return null
+    const outcome = frame.outcome
+    if (!outcome || outcome.kind !== 'committed' || outcome.eventType !== 'assistant/message') return null
+    const activity = state.activity
+    if (!activity || (activity.attemptId && frame.attemptId && activity.attemptId !== frame.attemptId)) return null
+    let message = null
+    try {
+      const events = agent.session && typeof agent.session.snapshotEvents === 'function' ? agent.session.snapshotEvents() : []
+      const found = events.find((event) => event && event.seq === outcome.seq)
+      if (found && found.type === 'assistant/message' && found.data) message = found.data.message || null
+    } catch { /* fall back to the live activity snapshot */ }
+    let text = message ? textOf(message).trim() : ''
+    let hasToolCall = !!(message && Array.isArray(message.content) && message.content.some((block) => block && block.type === 'tool-call'))
+    if (!message && activity.text) {
+      text = activity.text.trim()
+      hasToolCall = Array.isArray(activity.tools) && activity.tools.length > 0
+    }
+    // A stage reply accompanies tool calls. A standalone assistant message is
+    // the turn's final answer and must not overwrite the progress card.
+    if (!text || !hasToolCall) return null
+    return { text: text.slice(0, 6000), turn: state.currentTurn ?? activity.turn ?? null }
+  }
+
+  function applyProgress(agent, state, progress) {
+    if (!progress || !progress.text) return
+    const now = Date.now()
+    let changed = false
+    for (const feedback of state.feedback) {
+      if (!feedback.progressWatch || feedback.progressEndedAt != null) continue
+      if (feedback.phase !== 'done' || feedback.action !== 'continue') continue
+      if (feedback.progressTurn != null && progress.turn != null && feedback.progressTurn !== progress.turn) continue
+      if (feedback.progressTurn == null && progress.turn != null) feedback.progressTurn = progress.turn
+      feedback.reply = progress.text
+      feedback.progressUpdatedAt = now
+      feedback.progressCount = (feedback.progressCount || 0) + 1
+      changed = true
+    }
+    if (changed) {
+      state.rev += 1
+      diag.progressUpdates += 1
+      queuePersist(state)
+    }
+    startMilestoneNotifications(agent, state, progress.text)
+  }
+
+  function finalizeProgress(state) {
+    let changed = false
+    for (const feedback of state.feedback) {
+      if (!feedback.progressWatch || feedback.progressEndedAt != null) continue
+      feedback.progressEndedAt = Date.now()
+      if (!feedback.progressCount) {
+        feedback.reply = '主代理已结束本轮；本轮没有捕获到可展示的新阶段进展，请查看主界面里的最终结果。'
+      }
+      changed = true
+    }
+    if (changed) {
+      state.rev += 1
+      queuePersist(state)
+    }
   }
 
   async function supervise(agent, batch, state, feedback, controller) {
@@ -773,7 +925,7 @@ export function apply(ctx) {
       }
       let parsed = parseVerdict(raw)
       let action = parsed.action
-      const wantsFollowup = parsed.followup === true
+      const wantsFollowupCount = Number(parsed.followupCount) || 0
       let reply = parsed.reply.trim()
       if (!action) {
         // Be conservative if a model ignores the first-line protocol: never
@@ -781,17 +933,32 @@ export function apply(ctx) {
         action = 'continue'
         reply = reply || raw.trim()
       }
-      if (!reply) reply = action === 'stop' ? '收到，已请求叫停当前执行。' : action === 'adjust' ? '收到，已把这条反馈交给主代理下一步处理。' : '收到你的插话，主代理仍在继续当前任务。'
-      const notificationScheduled = wantsFollowup ? scheduleNotification(state, feedback) : false
+      if (!reply) {
+        reply = action === 'stop'
+          ? '收到，已请求叫停当前执行。'
+          : action === 'adjust'
+            ? '收到，已把这条反馈交给主代理下一步处理。'
+            : parsed.progress
+              ? '收到，还在处理，请稍等；有真实进展我会更新在这张卡上。'
+              : '收到你的插话，主代理仍在继续当前任务。'
+      }
+      const notificationsScheduled = scheduleNotifications(state, feedback, wantsFollowupCount)
+      const progressWatch = action === 'continue' && parsed.progress === true
       const result = {
         phase: 'done',
         action,
         reply,
+        initialReply: reply,
         delivered: false,
         cancelled: false,
         interruptRequested: false,
         interrupted: false,
-        followupRequested: notificationScheduled,
+        followupRequested: notificationsScheduled > 0,
+        progressWatch,
+        progressTurn: progressWatch ? (state.currentTurn ?? (state.activity && state.activity.turn) ?? null) : null,
+        progressUpdatedAt: null,
+        progressCount: 0,
+        progressEndedAt: null,
         finishedAt: Date.now(),
       }
       // adjust + CANCEL: yes aborts obsolete in-flight generation only; the
@@ -902,11 +1069,17 @@ export function apply(ctx) {
       phase: 'thinking',
       action: null,
       reply: '',
+      initialReply: '',
       error: '',
       delivered: false,
       cancelled: false,
       interrupted: false,
       followupRequested: false,
+      progressWatch: false,
+      progressUpdatedAt: null,
+      progressCount: 0,
+      progressTurn: null,
+      progressEndedAt: null,
       notifications: [],
       createdAt: now,
       startedAt: now,
@@ -1035,9 +1208,9 @@ export function apply(ctx) {
         const state = stateFor(agent.id)
         if (frame.type === 'start') {
           if (typeof frame.turn === 'number') state.currentTurn = frame.turn
-          state.activity = { turn: frame.turn, step: frame.step, text: '', tools: [], startedAt: Date.now() }
+          state.activity = { attemptId: frame.attemptId, turn: frame.turn, step: frame.step, text: '', tools: [], startedAt: Date.now() }
         } else if (frame.type === 'chunk' && frame.chunk) {
-          if (!state.activity) state.activity = { turn: null, step: null, text: '', tools: [], startedAt: Date.now() }
+          if (!state.activity) state.activity = { attemptId: frame.attemptId, turn: state.currentTurn, step: null, text: '', tools: [], startedAt: Date.now() }
           const chunk = frame.chunk
           if (chunk.type === 'text-delta' && typeof chunk.text === 'string') {
             state.activity.text = (state.activity.text + chunk.text).slice(-1800)
@@ -1045,6 +1218,9 @@ export function apply(ctx) {
             state.activity.tools.push(chunk.name)
             if (state.activity.tools.length > 12) state.activity.tools.shift()
           }
+        } else if (frame.type === 'end') {
+          const progress = progressFromFrame(agent, state, frame)
+          if (progress) applyProgress(agent, state, progress)
         }
       } catch (error) {
         diag.lastError = 'stream listener: ' + String(error && error.message ? error.message : error)
@@ -1057,6 +1233,7 @@ export function apply(ctx) {
         const state = stateFor(payload.agent.id)
         state.lastStatus = payload.status
         if (payload.status === 'running') state.activity = { turn: null, step: null, text: '', tools: [], startedAt: Date.now() }
+        else if (payload.status === 'idle') finalizeProgress(state)
         state.rev += 1
       } catch { /* status is diagnostic only */ }
     })
@@ -1088,11 +1265,18 @@ export function apply(ctx) {
           await Promise.allSettled(promises)
         }
         for (let round = 0; round < 2; round++) {
-          while (state.tasks.size || state.supervisorQueue.length) {
-            if (!state.tasks.size && state.supervisorQueue.length) pumpSupervisor(state)
-            const pending = [...state.tasks]
-            if (!pending.length) break
-            await hold(pending)
+          for (;;) {
+            while (state.tasks.size || state.supervisorQueue.length) {
+              if (!state.tasks.size && state.supervisorQueue.length) pumpSupervisor(state)
+              const pending = [...state.tasks]
+              if (!pending.length) break
+              await hold(pending)
+            }
+            if (state.notificationTasks.size) {
+              await hold([...state.notificationTasks])
+              continue
+            }
+            break
           }
           // A steer may reopen the agent. The next boundary must be judged
           // again from fresh state rather than treated as a completed close.
