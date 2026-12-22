@@ -104,7 +104,8 @@ function harness(replyFor, options = {}) {
       this.inbox = { nextStep: [], nextTurn: [] }
       this.model = { current: () => ({ provider: 'test-provider', model: 'test-model' }) }
       this.ctx = { systemPrompt: services.systemPrompt }
-      this.session = { snapshotEvents: () => [] }
+      this.events = []
+      this.session = { snapshotEvents: () => this.events }
       this.cancelCalls = []
       this.cancelArgs = []
       this.steers = []
@@ -116,6 +117,38 @@ function harness(replyFor, options = {}) {
     }
     emitClaimed(message, turn) {
       for (const fn of handlers.get('agent/inbox/claimed') || []) fn({ agent: this, message, turn })
+    }
+    emitFrame(frame) {
+      for (const fn of handlers.get('agent/assistant-stream') || []) fn({ agent: this, frame })
+    }
+    emitStatus(status) {
+      this.status = status
+      for (const fn of handlers.get('agent/status') || []) fn({ agent: this, status })
+    }
+    emitAssistant({ text, seq, toolCall = false, turn = 1, step = 1, attemptId = 'attempt-' + seq }) {
+      const content = [{ type: 'text', text }]
+      if (toolCall) content.push({ type: 'tool-call', name: 'run_code' })
+      this.events.push({
+        seq,
+        type: 'assistant/message',
+        time: Date.now(),
+        data: { message: { role: 'assistant', content } },
+      })
+      this.emitFrame({ type: 'start', attemptId, revision: 1, turn, step })
+      this.emitFrame({
+        type: 'chunk', attemptId, revision: 1, index: 0, time: Date.now(),
+        chunk: { type: 'text-delta', text },
+      })
+      if (toolCall) {
+        this.emitFrame({
+          type: 'chunk', attemptId, revision: 1, index: 1, time: Date.now(),
+          chunk: { type: 'tool-call-delta', name: 'run_code' },
+        })
+      }
+      this.emitFrame({
+        type: 'end', attemptId, revision: 1, index: toolCall ? 2 : 1,
+        outcome: { kind: 'committed', eventType: 'assistant/message', seq },
+      })
     }
     stopping() {
       return Promise.all([...(handlers.get('agent/turn-stopping') || [])].map((fn) => fn({ agent: this })))
@@ -170,7 +203,7 @@ test('package version, runtime export and /health advertise the same release', a
   assert.equal(version, manifest.version)
   const env = harness(() => 'ACTION: continue\n收到。')
   assert.equal((await env.health()).version, version)
-  assert.equal((await env.health()).version, '0.4.1')
+  assert.equal((await env.health()).version, '0.5.0')
   await env.dispose()
 })
 
@@ -790,4 +823,125 @@ test('completed notices and an interrupted notice both survive a restart with th
   assert.equal(interrupted.feedback[0].notifications[0].reply, '已经写好了')
   assert.equal(thirdRun.llmCalls.length, 0)
   await thirdRun.dispose()
+})
+
+test('a progress question waits with reassurance, then mirrors real stage progress and ignores the final answer', async () => {
+  const env = harness(() => 'ACTION: continue\nPROGRESS: yes\nFOLLOWUP: 0\n收到，还在处理；有真实进展我会更新在这张卡上。')
+  env.agent.steer(userMessage('progress-1', '现在到哪一步了？'))
+  await waitFor(async () => (await env.health()).completed === 1)
+  let state = await env.state()
+  assert.equal(state.feedback[0].progressWatch, true)
+  assert.equal(state.feedback[0].reply, '收到，还在处理；有真实进展我会更新在这张卡上。')
+  assert.equal(state.feedback[0].initialReply, state.feedback[0].reply)
+  assert.equal(state.feedback[0].progressCount, 0)
+
+  env.agent.emitAssistant({ seq: 1, text: '进展：修复代码已经完成，下一步运行测试。', toolCall: true })
+  state = await env.state()
+  assert.equal(state.feedback.length, 1)
+  assert.equal(state.feedback[0].id, 'lf-1')
+  assert.equal(state.feedback[0].reply, '进展：修复代码已经完成，下一步运行测试。')
+  assert.equal(state.feedback[0].progressCount, 1)
+  assert.equal(state.feedback[0].initialReply, '收到，还在处理；有真实进展我会更新在这张卡上。')
+  assert.equal(env.llmCalls.length, 1, 'mirroring progress costs no extra model call')
+
+  env.agent.emitAssistant({ seq: 2, text: '最终答案：全部都完成了。', toolCall: false })
+  state = await env.state()
+  assert.equal(state.feedback[0].reply, '进展：修复代码已经完成，下一步运行测试。', 'a final answer without tool calls must not overwrite the progress card')
+  assert.equal(state.feedback[0].progressCount, 1)
+
+  env.agent.emitStatus('idle')
+  state = await env.state()
+  assert.ok(state.feedback[0].progressEndedAt, 'idle finalizes the watch')
+  assert.equal(state.feedback[0].reply, '进展：修复代码已经完成，下一步运行测试。')
+  await env.dispose()
+})
+
+test('idle without a captured stage reply closes the progress watch honestly', async () => {
+  const env = harness(() => 'ACTION: continue\nPROGRESS: yes\nFOLLOWUP: 0\n收到，还在处理，请稍等。')
+  env.agent.steer(userMessage('progress-idle', '测试完了吗？'))
+  await waitFor(async () => (await env.health()).completed === 1)
+  env.agent.emitStatus('idle')
+  const state = await env.state()
+  assert.equal(state.feedback[0].progressWatch, true)
+  assert.ok(state.feedback[0].progressEndedAt)
+  assert.match(state.feedback[0].reply, /本轮没有捕获到可展示的新阶段进展/)
+  await env.dispose()
+})
+
+test('PROGRESS only tracks continue verdicts so corrections are never overwritten by stage text', async () => {
+  const env = harness(() => 'ACTION: adjust\nPROGRESS: yes\nFOLLOWUP: 0\n收到，我改成更短的版本。')
+  env.agent.steer(userMessage('progress-adjust', '改成更短一点。'))
+  await waitFor(async () => (await env.health()).completed === 1)
+  env.agent.emitAssistant({ seq: 1, text: '进展：开始重写。', toolCall: true })
+  const state = await env.state()
+  assert.equal(state.feedback[0].action, 'adjust')
+  assert.equal(state.feedback[0].progressWatch, false)
+  assert.equal(state.feedback[0].reply, '收到，我改成更短的版本。')
+  await env.dispose()
+})
+
+test('FOLLOWUP: 3 schedules milestones plus a completion notice; stage progress sends the next milestone and leftover milestones are skipped honestly', async () => {
+  const env = harness((request) => {
+    if (request.maxTokens !== 420) return 'ACTION: continue\nFOLLOWUP: 3\nPROGRESS: no\n收到，三个节点都会通知。'
+    if ((request.system || '').includes('阶段节点')) return '阶段通知：修复和测试已经完成，正在上传。'
+    return '完成通知：全部完成并已上传到 GitHub。'
+  })
+  env.agent.steer(userMessage('multi-notify-1', '修好告诉我、测试通过告诉我、上传后再告诉我。'))
+  await waitFor(async () => (await env.health()).completed === 1)
+  let state = await env.state()
+  assert.equal(state.feedback[0].notifications.length, 3)
+  assert.deepEqual(state.feedback[0].notifications.map((n) => n.kind), ['milestone', 'milestone', 'completion'])
+  assert.deepEqual(state.feedback[0].notifications.map((n) => n.id), ['lf-1-n1', 'lf-1-n2', 'lf-1-n3'])
+  assert.ok(state.feedback[0].notifications.every((n) => n.phase === 'waiting'))
+
+  env.agent.emitAssistant({ seq: 1, text: '进展：代码已修好，测试通过，接下来上传 GitHub。', toolCall: true })
+  await waitFor(async () => (await env.health()).notificationsCompleted === 1)
+  state = await env.state()
+  assert.equal(state.feedback[0].notifications[0].phase, 'done')
+  assert.match(state.feedback[0].notifications[0].reply, /修复和测试已经完成/)
+  assert.equal(state.feedback[0].notifications[1].phase, 'waiting')
+  assert.equal(state.feedback[0].notifications[2].phase, 'waiting')
+  assert.match(env.llmCalls[1].system, /阶段节点/)
+  assert.match(env.llmCalls[1].messages[0].content[0].text, /进展：代码已修好，测试通过，接下来上传 GitHub/)
+  assert.match(env.llmCalls[1].messages[0].content[0].text, /用户当时插话：修好告诉我/)
+
+  await env.agent.stopping()
+  state = await env.state()
+  assert.equal(state.feedback[0].notifications[1].phase, 'skipped')
+  assert.equal(state.feedback[0].notifications[2].phase, 'done')
+  assert.match(state.feedback[0].notifications[2].reply, /完成通知/)
+  const health = await env.health()
+  assert.equal(health.notificationsScheduled, 3)
+  assert.equal(health.notificationsCompleted, 2)
+  assert.equal(health.notificationsSkipped, 1)
+  await env.dispose()
+})
+
+test('PROGRESS control lines are stripped while streaming and FOLLOWUP numbers are clamped to 10', async () => {
+  let call = 0
+  const env = harness(() => {
+    call += 1
+    if (call === 1) {
+      return [
+        'ACTION: continue\nPROG', 'RESS: ye', 's\n',
+        '收到，还在处理。',
+        { type: 'finish', reason: { kind: 'stop' } },
+      ]
+    }
+    return 'ACTION: continue\nFOLLOWUP: 12\n收到，多个节点都会通知。'
+  })
+  env.agent.steer(userMessage('progress-stream-1', '现在到哪一步了？'))
+  await waitFor(async () => (await env.health()).completed === 1)
+  let state = await env.state()
+  assert.equal(state.feedback[0].reply, '收到，还在处理。')
+  assert.equal(state.feedback[0].progressWatch, true)
+
+  env.agent.steer(userMessage('progress-stream-2', '多个节点都告诉我。'))
+  await waitFor(async () => (await env.health()).completed === 2)
+  state = await env.state()
+  assert.equal(state.feedback[1].notifications.length, 10, 'the raw 12 requested notices are clamped to the cap of 10')
+  assert.equal(state.feedback[1].followupRequested, true)
+  assert.equal(state.feedback[1].notifications[0].kind, 'milestone')
+  assert.equal(state.feedback[1].notifications[9].kind, 'completion')
+  await env.dispose()
 })
