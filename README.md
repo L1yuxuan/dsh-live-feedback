@@ -14,7 +14,7 @@
 
 *功能示意：不读取任何真实账号、余额或聊天记录；图中的人物对话为虚构示例。*
 
-> 当前版本：**v0.4.0**，针对 DSH `0.3.0-rc.4`。Windows 实测环境为 `busyEnter: steer`。
+> 当前版本：**v0.4.1**，针对 DSH `0.3.0-rc.4`。插件自带的 bundle patch 会在新 profile 上把 `ui-conversation.busyEnter` 默认设为 `steer`，安装后无需手动改设置即可使用。
 > 这是“输入框直通 + 独立监督 + 宿主强制投递”的协作式打断，不是把主模型或正在运行的工具变成可重入的全双工：监督员能立即回你，主代理在下一个模型决策点读取纠偏；只有监督员明确判断旧稿已作废时才会请求中止当前生成，普通工具副作用不能回滚。
 
 ## 一个输入框，两种发送
@@ -28,7 +28,7 @@
 | 未运行时普通发送 | 正常开始新任务 | 忽略 |
 | `Shift+Enter` | 换行 | 完全不介入按键 |
 
-> 为什么 Enter 是实时反馈、Ctrl+Enter 是原模式？当前 DSH 配置 `ui-conversation.busyEnter: steer`，原生规则就是 Enter=steer、Ctrl/Cmd+Enter=互补的 queue。插件监听的是**实际进入 `next-step` inbox 的原生 steer**，不是劫持键盘。因此若把 `busyEnter` 改成 `queue`，两个键的原生角色会对调；想让 Enter 始终触发，请保持 `busyEnter: steer`。
+> 为什么 Enter 是实时反馈、Ctrl+Enter 是原模式？本插件的 bundle patch 会把 `ui-conversation.busyEnter` 默认设为 `steer`，原生规则就是 Enter=steer、Ctrl/Cmd+Enter=互补的 queue。插件监听的是**实际进入 `next-step` inbox 的原生 steer**，不是劫持键盘。因此若你在自己的 profile patch 里显式把 `busyEnter` 改成 `queue`，该用户层会覆盖插件默认值，两个键的原生角色也会对调；想让 Enter 始终触发，请保持 `busyEnter: steer`。
 
 面板展开时，输入框上方常驻一枚小按键提示（**空闲时也保留**，方便随时查看两种发送方式的区别；只有点 `▾ 收起` 后才随面板一起隐藏）。**从来没有产生过反馈的会话默认是左下角的小胶囊**；点一下展开后，即使当前仍是 0 条反馈，也会显示提示和控件，直到你主动收起：
 
@@ -132,7 +132,7 @@ DSH Desktop / Web `0.3.0-rc.4`，插件管理里添加本地目录，或让 `plu
 # 或由 DSH agent 调用 plugin_manager: install_bundle(target="<本目录绝对路径>")
 ```
 
-本包是纯 ESM，无构建步骤、无第三方运行时依赖。安装后若当前页未热更新，刷新页面或新开会话。**把 `dsh-improved-inline-edit` 停用/卸载**，只保留本插件。
+本包是纯 ESM，无构建步骤、无第三方运行时依赖。**安装即用**：包的 `cordis.patch.yml` 会把 `ui-conversation.busyEnter` 默认设为 `steer`（DSH 自己的默认值是 `queue`），所以另一台电脑上的新 profile 点击安装后，刷新页面或新开会话即可在运行中用 Enter 触发实时反馈，无需再手动改设置。如果你在该 profile 的 `cordis.patch.yml` 里显式写过 `busyEnter: queue`，用户层优先级更高，请删除该覆盖或改为 `steer`。**把 `dsh-improved-inline-edit` 停用/卸载**，只保留本插件。
 
 ## 开发与自测
 
@@ -162,6 +162,7 @@ node --check client.js
 
 ## 变更
 
+- **v0.4.1**：一键安装即用：插件 bundle patch 把 `ui-conversation.busyEnter` 默认设为 `steer`，新 profile 安装后无需手动改设置；已有的显式 `busyEnter: queue` 用户覆盖仍优先，需要自行改回。
 - **v0.4.0**：在原生实时反馈上增加**完成后追加通知**：当轮插话中明确说要结果时，监督员登记 `FOLLOWUP`，主代理收尾前由宿主生成一次独立的通知调用，在原反馈卡下以同一线程展示 `待发送 → 已送达`；不会新增根编号或打断原任务，支持流式状态、失败隔离与持久化恢复。README 增加无私人信息的演示图，仓库声明 `screenshots.json` 供市场详情页展示。32 项自测通过，并在真实 DSH 会话验证通知送达。
 - **v0.3.7**：无反馈历史的会话默认折叠为不带数字的小胶囊，点击仍可展开查看按键提示和控件，也可再次收起；有过反馈的会话保持默认展开，空闲时按键提示照常显示。22 项自测通过。
 - **v0.3.6**：展开时始终显示 `Enter 即时插话 · Ctrl+Enter 原生排队` 按键提示，空闲时也保留；只有 `▾ 收起` 后隐藏，展开即恢复。21 项自测通过，并在真实空闲会话确认。（v0.3.7 起，无反馈会话默认折叠，点开后同样显示。）
