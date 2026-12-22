@@ -161,6 +161,8 @@ async function waitFor(predicate, timeout = 1500) {
 
 test('exports expect the standard Cordis host plugin shape', () => {
   assert.equal(name, 'dsh-live-feedback')
+  const patch = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
+  assert.match(patch, /-\s+id:\s*ui-conversation\s*\n\s+config:\s*\n\s+busyEnter:\s*steer/)
 })
 
 test('package version, runtime export and /health advertise the same release', async () => {
@@ -168,7 +170,7 @@ test('package version, runtime export and /health advertise the same release', a
   assert.equal(version, manifest.version)
   const env = harness(() => 'ACTION: continue\n收到。')
   assert.equal((await env.health()).version, version)
-  assert.equal((await env.health()).version, '0.4.0')
+  assert.equal((await env.health()).version, '0.4.1')
   await env.dispose()
 })
 
