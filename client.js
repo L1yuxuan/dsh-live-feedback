@@ -105,8 +105,11 @@
         var queryState = React.useState('')
         var query = queryState[0]
         var setQuery = queryState[1]
-        var collapsedState = React.useState(false)
-        var collapsed = collapsedState[0]
+        // null = follow the session's sensible default; false/true = the
+        // user's explicit choice for this visit. A session with no feedback
+        // starts as the compact pill, while persisted/current feedback opens.
+        var collapsedState = React.useState(null)
+        var collapsedChoice = collapsedState[0]
         var setCollapsed = collapsedState[1]
         var choiceState = React.useState(readLimitChoice)
         var limitChoice = choiceState[0]
@@ -148,7 +151,7 @@
         React.useEffect(function () {
           setHistoryOpen(false)
           setQuery('')
-          setCollapsed(false)
+          setCollapsed(null)
         }, [sid])
 
         React.useEffect(function () {
@@ -168,6 +171,7 @@
         // newest-first; Auto shows up to two, or the user pins 1–5. Older
         // cards never expire and remain under the feedback-record button.
         var feedback = snap.feedback || []
+        var collapsed = collapsedChoice === null ? feedback.length === 0 : collapsedChoice
         var visibleLimit = limitChoice === null ? autoLimit : limitChoice
         var visibleCards = feedback.slice(-visibleLimit).reverse()
         function chooseLimit(next) {
@@ -219,7 +223,7 @@
           return h('div', { className: 'lf-shell lf-mini' },
             h('button', {
               type: 'button', className: 'lf-toggle-btn', 'aria-expanded': 'false',
-              title: '展开实时反馈（' + feedback.length + ' 条记录，不丢失）',
+              title: feedback.length ? '展开实时反馈（' + feedback.length + ' 条记录，不丢失）' : '展开实时反馈（暂无记录，可查看按键提示）',
               onClick: function () { setCollapsed(false) }
             },
               h('span', { className: 'lf-spark' }, '✦'),
@@ -255,11 +259,11 @@
             h('div', { className: 'lf-left' },
               // Keep the expand/collapse toggle pinned to the lower-left in both
               // states, so it never jumps across the footer while being used.
-              feedback.length ? h('button', {
+              h('button', {
                 type: 'button', className: 'lf-toggle-btn', 'aria-expanded': 'true',
                 title: '折叠实时反馈，只留一个小图标；记录仍会保留',
                 onClick: function () { setCollapsed(true); setHistoryOpen(false) }
-              }, '▾ 收起') : null,
+              }, '▾ 收起'),
               h('div', { className: 'lf-hint', title: '直接使用下方 DSH 原生输入框。工作时 Enter 发送即时反馈，Ctrl+Enter 保留原生排队模式；空闲时 Enter 正常发送。只有收起面板时才隐藏这条提示。' },
                 h('span', { className: 'lf-spark' }, '✦'),
                 h('b', null, '实时反馈已接管'),

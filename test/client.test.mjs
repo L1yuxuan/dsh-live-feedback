@@ -62,7 +62,10 @@ function createDock({ height = 924, saved = null, count = 6 } = {}) {
       titles: nodes.filter((n) => n.props.className === 'lf-title').map((n) => n.children.join('')),
     }
   }
-  return { store, controls }
+  return {
+    store, controls,
+    setSnapshot(snapshot) { hooks[0] = snapshot },
+  }
 }
 
 test('client exposes Auto plus manual limits 1 through 5 and defaults to Auto', () => {
@@ -101,11 +104,24 @@ test('saved manual choices 1–5 restore; invalid values fall back to Auto', () 
   assert.equal(createDock({ height: 1200 }).controls().cards.length, 2)
 })
 
-test('key hint stays visible while expanded and idle; only collapsing hides it', () => {
-  const emptyIdle = createDock({ height: 924, count: 0 }).controls()
-  assert.ok(emptyIdle.nodes.some((n) => n.props.className === 'lf-hint'), 'idle session with no feedback still shows the hint')
-  assert.equal(emptyIdle.nodes.some((n) => n.props.className === 'lf-toggle-btn'), false, 'nothing to collapse before any feedback')
+test('never-used session starts as a folded pill, can open to see the idle hint, and can fold again', () => {
+  const dock = createDock({ height: 924, count: 0 })
+  let view = dock.controls()
+  assert.ok(view.nodes.some((n) => n.props.className === 'lf-shell lf-mini'), 'no-feedback session defaults to the compact pill')
+  assert.equal(view.nodes.some((n) => n.props.className === 'lf-hint'), false, 'folded by default, so the hint is hidden')
+  const expand = view.nodes.find((n) => n.props.className === 'lf-toggle-btn')
+  assert.ok(expand.children.some((n) => Array.isArray(n.children) && n.children.includes('实时反馈')))
+  assert.equal(view.nodes.some((n) => n.props.className === 'lf-mini-count'), false, 'an unused session shows no misleading zero count')
+  expand.props.onClick()
+  view = dock.controls()
+  assert.ok(view.nodes.some((n) => n.props.className === 'lf-hint'), 'an unused session can be opened to read the hint')
+  assert.ok(view.nodes.some((n) => n.props.className === 'lf-toggle-btn' && n.children.join('').includes('收起')), 'an opened empty session can be folded again')
+  view.nodes.find((n) => n.props.className === 'lf-toggle-btn' && n.children.join('').includes('收起')).props.onClick()
+  view = dock.controls()
+  assert.ok(view.nodes.some((n) => n.props.className === 'lf-shell lf-mini'), 'explicit folding returns to the pill')
+})
 
+test('expanded idle hint stays visible; folding hides it; history opens expanded and recording expands an unused session', () => {
   const dock = createDock({ height: 924 })
   let view = dock.controls()
   let hint = view.nodes.find((n) => n.props.className === 'lf-hint')
@@ -122,4 +138,14 @@ test('key hint stays visible while expanded and idle; only collapsing hides it',
   expand.props.onClick()
   view = dock.controls()
   assert.ok(view.nodes.some((n) => n.props.className === 'lf-hint'), 'expanding brings the hint back while still idle')
+
+  const fresh = createDock({ height: 924, count: 0 })
+  fresh.setSnapshot({
+    feedback: [{ id: 'lf-1', text: '第一次反馈', phase: 'done', action: 'continue', reply: '收到', delivered: true }],
+    running: false, historyReady: true,
+  })
+  view = fresh.controls()
+  assert.ok(view.nodes.some((n) => n.props.className === 'lf-hint'), 'a session with records opens expanded under the original rule')
+  assert.equal(view.cards.length, 1)
+  assert.equal(view.nodes.filter((n) => n.props.className === 'lf-shell lf-mini').length, 0)
 })

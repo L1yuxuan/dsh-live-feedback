@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.7 — 2026-12-22
+
+### Changed — quiet sessions start folded, active histories keep the full hint
+
+- A conversation with **no feedback history** now starts as the compact lower-left pill `✦ 实时反馈 ▸`. It shows no misleading `0` count and takes no card or footer space until opened.
+- Clicking that pill expands the usual footer, including the `Enter 即时插话 · Ctrl+Enter 原生排队` hint and controls, even while there are still zero records. An explicit expansion stays open across status updates; an explicit `▾ 收起` stays folded.
+- Sessions with feedback history (including records restored from durable storage) still open expanded under the v0.3.6 rule: the key hint remains visible while idle, and only folding hides it. If a fresh session receives its first real feedback while untouched, it opens automatically to show that feedback.
+- Folding is a display choice for the current visit; no new storage key, model call or background work was added.
+
+### Verified
+
+- **22/22 tests pass** — the browser-control harness now covers a never-used session's default pill, opening it to see the idle hint, folding it again, persisted-history expansion, and automatic opening when the first feedback arrives. The host tests remain unchanged.
+
 ## 0.3.6 — 2026-12-22
 
 ### Fixed — keep the key hint visible whenever the panel is expanded
