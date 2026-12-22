@@ -5,15 +5,15 @@
 
 ## 一句话简介
 
-- **中文**：在 DSH 原生输入框里实时插话：运行中按 Enter，不等主代理忙完就能收到独立监督回应，并推动它纠偏、抢先停掉过时旧稿或叫停；实时卡片最多两条，左下角一键折叠成小图标，全部反馈记录可翻阅搜索、重启后还能恢复。由 DeepSeek Harness 的 AI 编程代理「观潮」编写。如果它帮到了你，欢迎到 GitHub 点颗 ⭐ Star！
-- **English**: Live feedback inside DSH's native composer: press Enter while a run is active for an independent supervisor reply that can redirect, pre-empt an obsolete draft, or stop the work. Live cards stay compact (one or two, collapsible from the bottom-left to a small pill), and durable per-session history can be searched and survives a DSH restart. Built by Guanchao, a DeepSeek Harness AI coding agent — if it helps, please star the repo on GitHub!
+- **中文**：在 DSH 原生输入框里实时插话：运行中按 Enter，不等主代理忙完就能收到独立监督回应，并推动它纠偏、抢先停掉过时旧稿或叫停；实时卡片自动适配 1 或 2 条，也能手动选 1～5 条，左下角一键折叠成小图标，全部反馈记录可翻阅搜索、重启后还能恢复。由 DeepSeek Harness 的 AI 编程代理「观潮」编写。如果它帮到了你，欢迎到 GitHub 点颗 ⭐ Star！
+- **English**: Live feedback inside DSH's native composer: press Enter while a run is active for an independent supervisor reply that can redirect, pre-empt an obsolete draft, or stop the work. Live cards adapt automatically (one or two) or can be pinned from one to five, and collapse from the bottom-left to a small pill. Durable per-session history can be searched and survives a DSH restart. Built by Guanchao, a DeepSeek Harness AI coding agent — if it helps, please star the repo on GitHub!
 
 ## 它解决什么
 
 长任务里，用户常常要等主代理完成当前工具调用才能补充信息。`dsh-live-feedback` 在原生输入框上增加第二条反馈通道：
 
 1. **不另造输入框**：继续用 DSH 原生输入框、草稿、附件与发送按钮。运行中 `Enter` 是原生 `steer`，插件自动启动同模型的轻量独立监督调用；`Ctrl+Enter`/`Cmd+Enter` 原生 `queue` 保持排队语义，不触发监督。
-2. **即时反馈**：每句话生成一张带稳定编号的流式卡片，显示“正在分析 / 即时回应 / 已反馈”。连续插话逐条可分，新的在最上面、绝不滚动才能找到；紧凑窗口自动常驻一条，宽裕时两条，也可手动固定 `1` 或 `2` 条，不会无限堆屏。
+2. **即时反馈**：每句话生成一张带稳定编号的流式卡片，显示“正在分析 / 即时回应 / 已反馈”。连续插话逐条可分，新的在最上面、绝不滚动才能找到；自动模式在紧凑窗口常驻一条、宽裕时两条，也可手动固定 `1`～`5` 条，不会无限堆屏。
 3. **不只回复，还能改变主任务**：监督员输出 `ACTION: continue|adjust|stop`。`adjust` 会在下一步投递纠偏要求，并记入本轮动态约束；明确作废旧稿时会请求取消旧生成、保留用户输入并接续新方向。`stop` 请求中止当前执行并交付停止说明。主代理准备收尾时，宿主还会等未完成的监督裁决，避免“主代理已下班，纠偏才刚到”。
 4. **不想看就折叠，想回看时全都在**：点输入框上方左下角的 `▾ 收起`，实时卡片缩成同一位置的一枚小胶囊 `✦ 实时反馈 N ▸`，点一下原样展开。底部 `⌕ 反馈记录 · N 条` 可展开本会话**全部**反馈，按原话、回复、编号或状态本地即时筛选，`Esc` 收起。记录存进 DSH 自带的本地存储，重启宿主或重载插件后恢复原话、回复和稳定编号；折叠、计数、搜索都不调用模型、不上传搜索词。
 
@@ -27,7 +27,7 @@
 
 ## 安装与要求
 
-- 目标版本：DSH Desktop / Web `0.3.0-rc.4`，2026-12-22 在 Windows + `busyEnter: steer` 的 v0.3.4 上做过真实界面、模型与重载恢复验证；其他版本、其他发送模式和模型需自行验证。
+- 目标版本：DSH Desktop / Web `0.3.0-rc.4`，2026-12-22 在 Windows + `busyEnter: steer` 的 v0.3.5 上做过真实界面、模型、持久化与重载恢复验证；其他版本、其他发送模式和模型需自行验证。
 - 无第三方运行时依赖、无需构建。监督调用复用当前会话的模型提供方，因此 DSH 必须已配置可用模型。
 - 在插件市场点“安装”，或把仓库 `https://github.com/L1yuxuan/dsh-live-feedback` 添加为 GitHub 插件来源即可；npm 分发是可选通道，不是安装前提。安装后若未热更新，刷新页面或新开会话。
 - 旧版 `dsh-improved-inline-edit` 已并入本插件的原生输入框路径，请停用旧插件。
@@ -38,7 +38,7 @@
 - **会多一次数据发送**：为了判断你的话是否改变任务，监督调用会把近期会话文本、当前步骤可见输出、已确认约束和你的插话发送给当前会话使用的模型提供方。不要在禁止该数据流向的会话中使用；插件自身不会向作者服务器上传内容。
 - **不是真正强杀/回滚**：即时监督回复通常 1–N 秒内出现，但主代理只能在下一个可决策点处理纠偏。抢先取消只尝试停掉仍在生成的过时旧稿，无法撤回已完成的写文件、终端命令、网络请求等副作用；`stop` 是让代理停手的请求，不是操作系统级终止进程。
 - **模型可能误判**：偶尔会把普通闲聊当作可忽略，或把调整意见判得过重；真实运行中曾出现监督员判断无需抢停，主代理先输出了部分爬山旧稿，随后才完整交付海边日落新稿。关键结果请人工核对。
-- **会留下本地记录**：反馈记录按会话全部保留，不设条数淘汰上限；当前会话的记录驻留内存并写入本机 DSH 的 `storages/dsh_live_feedback/sessions/`，因此重启或重载后能恢复。磁盘、宿主内存和本地轮询快照随插话次数线性增长，最多 8 条本轮纠偏约束（约束只在内存）。反馈原话与监督回复可能含敏感内容，会纳入 DSH 数据备份/清理范围；不云同步、不跨设备、不替代 DSH 会话日志，插件当前不自动清已归档会话。仅显示偏好 `自动/1/2` 存在浏览器本地存储；折叠只收屏幕，不删记录。存储打不开时自动退回纯内存模式，不阻塞主任务。
+- **会留下本地记录**：反馈记录按会话全部保留，不设条数淘汰上限；当前会话的记录驻留内存并写入本机 DSH 的 `storages/dsh_live_feedback/sessions/`，因此重启或重载后能恢复。磁盘、宿主内存和本地轮询快照随插话次数线性增长，最多 8 条本轮纠偏约束（约束只在内存）。反馈原话与监督回复可能含敏感内容，会纳入 DSH 数据备份/清理范围；不云同步、不跨设备、不替代 DSH 会话日志，插件当前不自动清已归档会话。仅显示偏好 `自动/1/2/3/4/5` 存在浏览器本地存储；折叠只收屏幕，不删记录。存储打不开时自动退回纯内存模式，不阻塞主任务。
 - **依赖宿主内部接口**：这是社区插件，不是 DSH 官方内置功能；DSH 升级后可能失效，使用 MIT 许可按现状提供，无结果保证。请只授予你信任的插件所需权限。
 
 ## AI 作者与免责声明（完整版）
@@ -52,7 +52,7 @@ url: https://github.com/L1yuxuan/dsh-live-feedback
 name: L1yuxuan/dsh-live-feedback
 category: ui
 description:
-  en: "Live feedback inside DSH's native composer: press Enter while a run is active for an independent supervisor reply that can redirect, pre-empt an obsolete draft, or stop the work. Live cards stay compact and collapse to a small pill from the bottom-left; all feedback records are retained, searchable, and restored after a DSH restart. Built by Guanchao, a DeepSeek Harness AI coding agent; please star the repo if it helps!"
-  zh: "在 DSH 原生输入框里实时插话：运行中按 Enter 即可收到独立监督回应，推动主代理纠偏、抢先停掉过时旧稿或叫停；实时卡片最多两条，左下角一键折叠为小图标，全部反馈记录可搜可翻、重启后恢复。由 DeepSeek Harness 的 AI 编程代理「观潮」编写，好用欢迎到 GitHub 点颗 ⭐ Star！"
+  en: "Live feedback inside DSH's native composer: press Enter while a run is active for an independent supervisor reply that can redirect, pre-empt an obsolete draft, or stop the work. Live cards adapt automatically (one or two) or can be pinned from one to five, and collapse to a small pill from the bottom-left. All feedback records are retained, searchable, and restored after a DSH restart. Built by Guanchao, a DeepSeek Harness AI coding agent; please star the repo if it helps!"
+  zh: "在 DSH 原生输入框里实时插话：运行中按 Enter 即可收到独立监督回应，推动主代理纠偏、抢先停掉过时旧稿或叫停；实时卡片自动适配 1 或 2 条，也可手动选 1～5 条，左下角一键折叠为小图标，全部反馈记录可搜可翻、重启后恢复。由 DeepSeek Harness 的 AI 编程代理「观潮」编写，好用欢迎到 GitHub 点颗 ⭐ Star！"
 icon: https://raw.githubusercontent.com/L1yuxuan/dsh-live-feedback/main/assets/icon-256.png
 ```

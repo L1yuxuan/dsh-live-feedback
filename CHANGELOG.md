@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.5 — 2026-12-22
+
+### Added — choose how many live cards you want
+
+- The live-card limit control is now `自动·N｜1｜2｜3｜4｜5`. Manual choices pin exactly that many newest cards from 1 through 5; `自动` keeps the previous viewport rule (one card below 1000px, otherwise two).
+- Manual preferences persist in the same single `localStorage` key. Existing `1`/`2` choices remain valid; missing, non-numeric or out-of-range values fall back to Auto. Choosing more cards changes display only: records, numbering, supervision and history search are untouched.
+- README and the marketplace listing copy now describe Auto 1–2 and manual 1–5.
+
+### Verified
+
+- Full suite: **20/20 tests pass** — 17 host tests plus 3 new browser-control tests that run the real `client.js` in a VM and exercise its rendered buttons and saved preference handling.
+- Live DSH check on Windows: the footer showed `自动·1｜1｜2｜3｜4｜5`; choosing `5` displayed all five retained feedback cards newest-first, choosing `3` showed only the three newest, and choosing `自动·1` restored the compact single-card view. No host restart was needed for this client-only update.
+
 ## 0.3.4 — 2026-12-22
 
 ### Added — the record survives the app

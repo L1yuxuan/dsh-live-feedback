@@ -164,7 +164,7 @@ test('package version, runtime export and /health advertise the same release', a
   assert.equal(version, manifest.version)
   const env = harness(() => 'ACTION: continue\n收到。')
   assert.equal((await env.health()).version, version)
-  assert.equal((await env.health()).version, '0.3.4')
+  assert.equal((await env.health()).version, '0.3.5')
   await env.dispose()
 })
 

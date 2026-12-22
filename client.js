@@ -20,19 +20,21 @@
       var LABELS = { continue: '继续执行', adjust: '已纠偏', stop: '已叫停旧方向' }
       var COLORS = { continue: '#7dd3fc', adjust: '#fbbf24', stop: '#fb7185' }
       // No countdown, no manual dismissal, no hunting by scroll. The live
-      // window is newest-first and hard-capped at two cards. Compact windows
-      // default to one; the user can pin Auto, 1 or 2 from the tiny control.
-      var MAX_VISIBLE = 2
+      // window is newest-first. Auto adapts to one/two by viewport height;
+      // the user can pin any exact visible-card count from 1 through 5.
+      var AUTO_WIDE = 2
+      var LIMIT_OPTIONS = [1, 2, 3, 4, 5]
       var COMPACT_HEIGHT = 1000
       var LIMIT_KEY = 'dsh-live-feedback:visible-limit'
       function adaptiveLimit() {
-        if (typeof window === 'undefined') return MAX_VISIBLE
-        return window.innerHeight < COMPACT_HEIGHT ? 1 : MAX_VISIBLE
+        if (typeof window === 'undefined') return AUTO_WIDE
+        return window.innerHeight < COMPACT_HEIGHT ? 1 : AUTO_WIDE
       }
       function readLimitChoice() {
         try {
           var saved = window.localStorage.getItem(LIMIT_KEY)
-          if (saved === '1' || saved === '2') return Number(saved)
+          var choice = Number(saved)
+          if (LIMIT_OPTIONS.indexOf(choice) !== -1) return choice
         } catch (ignored) { /* storage may be unavailable */ }
         return null
       }
@@ -163,8 +165,8 @@
         if (!snap.historyReady) return null
         var running = propRunning || !!snap.running
         // Cards keep their stable submission number (#n). The live window is
-        // newest-first, capped at two and one by default on compact windows;
-        // older cards never expire and remain under the feedback-record button.
+        // newest-first; Auto shows up to two, or the user pins 1–5. Older
+        // cards never expire and remain under the feedback-record button.
         var feedback = snap.feedback || []
         if (!running && feedback.length === 0) return null
         var visibleLimit = limitChoice === null ? autoLimit : limitChoice
@@ -270,10 +272,16 @@
               ) : null
             ),
             h('div', { className: 'lf-actions' },
-              h('div', { className: 'lf-limit', role: 'group', 'aria-label': '常驻实时卡片显示数量', title: '常驻卡片数量（最多 2 条）。自动：窗口高度小于 ' + COMPACT_HEIGHT + 'px 时显示 1 条，否则 2 条；手动选择会被记住。' },
+              h('div', { className: 'lf-limit', role: 'group', 'aria-label': '常驻实时卡片显示数量', title: '常驻卡片数量：自动或手动 1–5 条。自动：窗口高度小于 ' + COMPACT_HEIGHT + 'px 时显示 1 条，否则 2 条；手动选择会被记住。' },
                 h('button', { type: 'button', className: 'lf-limit-btn', 'aria-pressed': limitChoice === null ? 'true' : 'false', title: '按当前窗口高度自动适配（目前 ' + autoLimit + ' 条）', onClick: function () { chooseLimit(null) } }, '自动·' + autoLimit),
-                h('button', { type: 'button', className: 'lf-limit-btn', 'aria-pressed': limitChoice === 1 ? 'true' : 'false', title: '始终只常驻显示最新的 1 条', onClick: function () { chooseLimit(1) } }, '1'),
-                h('button', { type: 'button', className: 'lf-limit-btn', 'aria-pressed': limitChoice === 2 ? 'true' : 'false', title: '始终常驻显示最新的 2 条', onClick: function () { chooseLimit(2) } }, '2')
+                LIMIT_OPTIONS.map(function (n) {
+                  return h('button', {
+                    key: n, type: 'button', className: 'lf-limit-btn',
+                    'aria-pressed': limitChoice === n ? 'true' : 'false',
+                    title: '始终常驻显示最新的 ' + n + ' 条',
+                    onClick: function () { chooseLimit(n) }
+                  }, String(n))
+                })
               ),
               feedback.length ? h('button', {
                 type: 'button', className: 'lf-history-btn', 'aria-expanded': historyOpen ? 'true' : 'false',
