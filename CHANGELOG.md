@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1 — 2026-12-22
+
+### Added — zero-config install on a fresh profile
+
+- The plugin's own bundle patch now sets `ui-conversation.busyEnter: steer`. DSH defaults to `queue`, so a freshly installed profile now gets live feedback from Enter mid-run without a manual settings change.
+- A profile that explicitly overrides `busyEnter` still wins, because profile patches load after bundle layers. Existing users who explicitly set `queue` need to remove or change that override.
+- Bumped the package, runtime export, `/health`, and manifest-consistency test to 0.4.1.
+
 ## 0.4.0 — 2026-12-22
 
 ### Added — completion notices that stay with the original feedback
