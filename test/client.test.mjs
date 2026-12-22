@@ -6,7 +6,7 @@ import vm from 'node:vm'
 // Load the dependency-free browser half in a VM and render its real React tree
 // with a tiny hook shim. This exercises the actual button handlers/localStorage
 // code, without bundling a browser or adding a test dependency.
-function createDock({ height = 924, saved = null } = {}) {
+function createDock({ height = 924, saved = null, count = 6 } = {}) {
   const store = new Map()
   if (saved !== null) store.set('dsh-live-feedback:visible-limit', saved)
   let definition
@@ -35,7 +35,7 @@ function createDock({ height = 924, saved = null } = {}) {
   vm.runInNewContext(readFileSync(new URL('../client.js', import.meta.url), 'utf8'), { window })
   assert.equal(definition.id, 'dsh-live-feedback')
   const exports = definition.factory(() => React)
-  const records = Array.from({ length: 6 }, (_, i) => ({
+  const records = Array.from({ length: count }, (_, i) => ({
     id: 'lf-' + (i + 1), messageId: 'm' + (i + 1), text: '插话 ' + (i + 1),
     phase: 'done', action: 'adjust', reply: '回复 ' + (i + 1), delivered: true,
     cancelled: false, interrupted: false, createdAt: Date.now(), finishedAt: Date.now(),
@@ -56,6 +56,7 @@ function createDock({ height = 924, saved = null } = {}) {
     const nodes = walk(tree)
     return {
       tree,
+      nodes,
       buttons: nodes.filter((n) => n.props.className === 'lf-limit-btn'),
       cards: nodes.filter((n) => String(n.props.className || '').startsWith('lf-card')),
       titles: nodes.filter((n) => n.props.className === 'lf-title').map((n) => n.children.join('')),
@@ -98,4 +99,27 @@ test('saved manual choices 1–5 restore; invalid values fall back to Auto', () 
     assert.equal(view.buttons[0].props['aria-pressed'], 'true')
   }
   assert.equal(createDock({ height: 1200 }).controls().cards.length, 2)
+})
+
+test('key hint stays visible while expanded and idle; only collapsing hides it', () => {
+  const emptyIdle = createDock({ height: 924, count: 0 }).controls()
+  assert.ok(emptyIdle.nodes.some((n) => n.props.className === 'lf-hint'), 'idle session with no feedback still shows the hint')
+  assert.equal(emptyIdle.nodes.some((n) => n.props.className === 'lf-toggle-btn'), false, 'nothing to collapse before any feedback')
+
+  const dock = createDock({ height: 924 })
+  let view = dock.controls()
+  let hint = view.nodes.find((n) => n.props.className === 'lf-hint')
+  assert.ok(hint, 'expanded idle view must include the key hint')
+  assert.match(hint.children.map((n) => n.children?.join('') || '').join(' '), /Enter.*即时插话.*Ctrl\+Enter.*原生排队/)
+  const collapse = view.nodes.find((n) => n.props.className === 'lf-toggle-btn' && n.children.join('').includes('收起'))
+  assert.ok(collapse)
+  collapse.props.onClick()
+  view = dock.controls()
+  assert.equal(view.nodes.some((n) => n.props.className === 'lf-hint'), false, 'collapsed pill hides the hint')
+  assert.equal(view.nodes.some((n) => n.props.className === 'lf-footer'), false, 'collapsed pill hides the full footer')
+  const expand = view.nodes.find((n) => n.props.className === 'lf-toggle-btn')
+  assert.ok(expand.children.some((n) => Array.isArray(n.children) && n.children.includes('实时反馈')))
+  expand.props.onClick()
+  view = dock.controls()
+  assert.ok(view.nodes.some((n) => n.props.className === 'lf-hint'), 'expanding brings the hint back while still idle')
 })

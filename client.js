@@ -168,7 +168,6 @@
         // newest-first; Auto shows up to two, or the user pins 1–5. Older
         // cards never expire and remain under the feedback-record button.
         var feedback = snap.feedback || []
-        if (!running && feedback.length === 0) return null
         var visibleLimit = limitChoice === null ? autoLimit : limitChoice
         var visibleCards = feedback.slice(-visibleLimit).reverse()
         function chooseLimit(next) {
@@ -261,7 +260,7 @@
                 title: '折叠实时反馈，只留一个小图标；记录仍会保留',
                 onClick: function () { setCollapsed(true); setHistoryOpen(false) }
               }, '▾ 收起') : null,
-              running ? h('div', { className: 'lf-hint', title: '直接使用下方 DSH 原生输入框。运行时 Enter 发送即时反馈，Ctrl+Enter 保留原生排队模式。' },
+              h('div', { className: 'lf-hint', title: '直接使用下方 DSH 原生输入框。工作时 Enter 发送即时反馈，Ctrl+Enter 保留原生排队模式；空闲时 Enter 正常发送。只有收起面板时才隐藏这条提示。' },
                 h('span', { className: 'lf-spark' }, '✦'),
                 h('b', null, '实时反馈已接管'),
                 h('kbd', null, 'Enter'),
@@ -269,7 +268,7 @@
                 h('span', { className: 'lf-sep' }, '·'),
                 h('kbd', null, 'Ctrl+Enter'),
                 h('span', null, '原生排队')
-              ) : null
+              )
             ),
             h('div', { className: 'lf-actions' },
               h('div', { className: 'lf-limit', role: 'group', 'aria-label': '常驻实时卡片显示数量', title: '常驻卡片数量：自动或手动 1–5 条。自动：窗口高度小于 ' + COMPACT_HEIGHT + 'px 时显示 1 条，否则 2 条；手动选择会被记住。' },

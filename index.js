@@ -12,7 +12,7 @@
 import { randomUUID } from 'node:crypto'
 
 export const name = 'dsh-live-feedback'
-export const version = '0.3.5'
+export const version = '0.3.6'
 export const inject = ['webServer', 'agents', 'storageDomain']
 
 const VERSION = version

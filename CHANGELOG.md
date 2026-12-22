@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.6 — 2026-12-22
+
+### Fixed — keep the key hint visible whenever the panel is expanded
+
+- The `✦ 实时反馈已接管　Enter 即时插话 · Ctrl+Enter 原生排队` hint no longer depends on `running`. It stays on the lower-left while the panel is expanded, including while DSH is idle or a new session has no feedback yet.
+- Only collapsing the panel with `▾ 收起` hides the hint, together with the cards and controls; expanding the pill brings it back in the same place. The tooltip now also states that idle Enter sends normally.
+- No model, storage, scoring, keyboard-handling or record-retention logic changed.
+
+### Verified
+
+- **21/21 tests pass** — the new browser-control regression renders the real `client.js` while idle with zero records and with saved records, asserts that the hint is present, clicks the real collapse button and confirms the hint/footer disappear, then clicks the pill and confirms the hint returns.
+- Live DSH check: after switching to an already completed (idle) weekend-outing session with no cards showing, the expanded footer still displayed the two keyboard hints and the `自动·1｜1｜2｜3｜4｜5` control.
+
 ## 0.3.5 — 2026-12-22
 
 ### Added — choose how many live cards you want
