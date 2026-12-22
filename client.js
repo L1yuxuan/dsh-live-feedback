@@ -19,7 +19,7 @@
       var h = React.createElement
       var LABELS = { continue: '继续执行', adjust: '已纠偏', stop: '已叫停旧方向' }
       var COLORS = { continue: '#7dd3fc', adjust: '#fbbf24', stop: '#fb7185' }
-      var NOTICE_LABELS = { waiting: '待发送', thinking: '整理中', replying: '写入中', done: '已送达', error: '失败' }
+      var NOTICE_LABELS = { waiting: '待发送', thinking: '整理中', replying: '写入中', done: '已送达', error: '失败', skipped: '未生成' }
       // No countdown, no manual dismissal, no hunting by scroll. The live
       // window is newest-first. Auto adapts to one/two by viewport height;
       // the user can pin any exact visible-card count from 1 through 5.
@@ -86,14 +86,17 @@
         '.lf-notify-badge{color:#7dd3fc;background:rgba(56,189,248,.09)}',
         '.lf-notify-badge.lf-n-done{color:#5eead4;background:rgba(45,212,191,.1)}',
         '.lf-notify-badge.lf-n-error{color:#fda4af;background:rgba(251,113,133,.09)}',
+        '.lf-notify-badge.lf-n-skipped{color:#94a3b8;background:rgba(148,163,184,.09)}',
         '.lf-thread{margin:9px 1px 1px 3px;padding:8px 10px 8px 11px;border-left:2px solid rgba(125,211,252,.58);border-radius:0 10px 10px 0;background:rgba(56,189,248,.065)}',
         '.lf-n-done .lf-thread{border-left-color:rgba(94,234,212,.68);background:rgba(45,212,191,.07)}',
         '.lf-n-error .lf-thread{border-left-color:rgba(251,113,133,.55);background:rgba(251,113,133,.06)}',
+        '.lf-n-skipped .lf-thread{border-left-color:rgba(148,163,184,.35);opacity:.85}',
         '.lf-thread-head{display:flex;align-items:center;gap:6px;color:#8fdcf7;font-size:11.5px;font-weight:650;line-height:18px;margin-bottom:3px}',
         '.lf-thread-arrow{font-size:14px;line-height:16px;opacity:.9}',
         '.lf-thread-state{margin-left:auto;font-weight:500;opacity:.8}',
         '.lf-thread-reply{color:#f1f5ff;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.6}',
         '.lf-thread-note{color:#88a2c4;font-size:11px;line-height:17px;margin-top:4px}',
+        '.lf-notices{display:flex;flex-direction:column;gap:6px;margin-top:2px;max-height:260px;overflow-y:auto;overscroll-behavior:contain;padding-right:2px}',
         '.lf-notice-error{color:#fda4af;font-size:12px;line-height:18px;white-space:pre-wrap;overflow-wrap:anywhere}',
         '.lf-quote{color:#aebcd2;font-size:12.5px;white-space:pre-wrap;overflow-wrap:anywhere;border-left:2px solid rgba(125,166,255,.38);padding-left:8px;margin-bottom:6px;max-height:78px;overflow-y:auto}',
         '.lf-reply{color:#f1f5ff;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13.5px}',
@@ -244,6 +247,7 @@
         }
         function activityAt(item) {
           var latest = Number(item.finishedAt || item.createdAt || 0)
+          latest = Math.max(latest, Number(item.progressUpdatedAt || 0))
           var notices = item.notifications || []
           for (var i = 0; i < notices.length; i++) {
             var notice = notices[i]
@@ -251,30 +255,52 @@
           }
           return latest
         }
-        function noticeBadgeText(notice) {
-          var prefix = notice.phase === 'done' ? '✓ ' : notice.phase === 'error' ? '! ' : '◷ '
-          return prefix + '追加通知 · ' + (NOTICE_LABELS[notice.phase] || NOTICE_LABELS.waiting)
+        function noticeBadgeText(notice, index, count) {
+          var prefix = notice.phase === 'done' ? '✓ ' : notice.phase === 'error' ? '! ' : notice.phase === 'skipped' ? '– ' : '◷ '
+          var ordinal = count > 1 ? ' #' + (index + 1) : ''
+          return prefix + '追加通知' + ordinal + ' · ' + (NOTICE_LABELS[notice.phase] || NOTICE_LABELS.waiting)
         }
-        function makeNotice(item, notice) {
+        function noticeSummary(notices) {
+          var counts = {}
+          for (var i = 0; i < notices.length; i++) {
+            var phase = notices[i].phase || 'waiting'
+            counts[phase] = (counts[phase] || 0) + 1
+          }
+          var parts = []
+          if (counts.done) parts.push('已送达 ' + counts.done)
+          var active = (counts.replying || 0) + (counts.thinking || 0)
+          if (active) parts.push('生成中 ' + active)
+          if (counts.waiting) parts.push('待发送 ' + counts.waiting)
+          if (counts.error) parts.push('失败 ' + counts.error)
+          if (counts.skipped) parts.push('未生成 ' + counts.skipped)
+          var phase = counts.error ? 'error' : active ? 'replying' : counts.waiting ? 'waiting' : counts.done ? 'done' : 'skipped'
+          var prefix = phase === 'done' ? '✓ ' : phase === 'error' ? '! ' : phase === 'skipped' ? '– ' : '◷ '
+          return { phase: phase, text: prefix + '追加通知 ' + notices.length + ' 条 · ' + parts.join(' · ') }
+        }
+        function makeNotice(item, notice, index, count) {
           var phase = notice.phase || 'waiting'
+          var kind = notice.kind === 'milestone' ? 'milestone' : 'completion'
+          var ordinal = count > 1 ? ' #' + (index + 1) : ''
           var rows = []
           if (phase === 'waiting') {
-            rows.push(h('div', { key: 'wait', className: 'lf-wait' }, '已登记，主代理完成后会在这里追加最终结果', h('i'), h('i'), h('i')))
+            rows.push(h('div', { key: 'wait', className: 'lf-wait' }, kind === 'milestone' ? '已登记，主代理出现下一阶段进展时会在同一线程追加这条通知' : '已登记，主代理完成后会在这里追加最终结果', h('i'), h('i'), h('i')))
           } else if (phase === 'thinking') {
-            rows.push(h('div', { key: 'wait', className: 'lf-wait' }, '主代理正在收尾，监督员正在整理最终结果', h('i'), h('i'), h('i')))
+            rows.push(h('div', { key: 'wait', className: 'lf-wait' }, kind === 'milestone' ? '主代理到达阶段节点，监督员正在整理阶段通知' : '主代理正在收尾，监督员正在整理最终结果', h('i'), h('i'), h('i')))
           } else if (phase === 'replying') {
             rows.push(h('div', { key: 'reply', className: 'lf-thread-reply' }, notice.reply || '正在写入追加通知…'))
           } else if (phase === 'done') {
             rows.push(h('div', { key: 'reply', className: 'lf-thread-reply' }, notice.reply))
-            rows.push(h('div', { key: 'note', className: 'lf-thread-note' }, '这是主代理完成后追加的结果；仍属于上面这条反馈，不是新的插话。'))
+            rows.push(h('div', { key: 'note', className: 'lf-thread-note' }, kind === 'milestone' ? '这是主代理到达阶段节点后追加的结果；仍属于上面这条反馈，不是新的插话。' : '这是主代理完成后追加的结果；仍属于上面这条反馈，不是新的插话。'))
           } else if (phase === 'error') {
             if (notice.reply) rows.push(h('div', { key: 'reply', className: 'lf-thread-reply' }, notice.reply))
             rows.push(h('div', { key: 'error', className: 'lf-notice-error' }, notice.error || '追加通知失败；原即时反馈仍然保留。'))
+          } else if (phase === 'skipped') {
+            rows.push(h('div', { key: 'note', className: 'lf-thread-note' }, notice.error || '主代理本轮没有再出现对应的阶段节点；这条追加通知未生成。'))
           }
           return h('div', { key: notice.id || 'notice', className: 'lf-thread lf-n-' + phase },
             h('div', { className: 'lf-thread-head' },
               h('span', { className: 'lf-thread-arrow', 'aria-hidden': 'true' }, '↳'),
-              h('span', null, '同一线程 · 追加通知'),
+              h('span', null, '同一线程 · 追加通知' + ordinal),
               h('span', { className: 'lf-thread-state' }, NOTICE_LABELS[phase] || NOTICE_LABELS.waiting)
             ),
             ...rows
@@ -283,11 +309,26 @@
         function makeCard(item) {
           var phase = item.phase
           var notices = Array.isArray(item.notifications) ? item.notifications : []
-          var label = phase === 'done' ? (item.action === 'adjust' && item.interrupted ? '已纠偏 · 已停旧稿' : (LABELS[item.action] || '已反馈')) : phase === 'error' ? '反馈失败' : phase === 'replying' ? '即时回应' : '正在分析'
-          var color = phase === 'done' ? (COLORS[item.action] || '#86efac') : phase === 'error' ? '#fb7185' : '#7dd3fc'
+          var progressMode = phase === 'done' && item.action === 'continue' && !!item.progressWatch
+          var progressCount = progressMode ? Number(item.progressCount || 0) : 0
+          var hasProgress = progressMode && progressCount > 0
+          var waitingProgress = progressMode && !hasProgress && !item.progressEndedAt
+          var endedProgress = progressMode && !hasProgress && !!item.progressEndedAt
+          var label = phase === 'done'
+            ? (item.action === 'adjust' && item.interrupted
+              ? '已纠偏 · 已停旧稿'
+              : hasProgress ? '进展更新' : waitingProgress ? '等待进展' : endedProgress ? '本轮已结束' : (LABELS[item.action] || '已反馈'))
+            : phase === 'error' ? '反馈失败' : phase === 'replying' ? '即时回应' : '正在分析'
+          var color = phase === 'done'
+            ? (hasProgress ? '#86efac' : waitingProgress ? '#7dd3fc' : endedProgress ? '#94a3b8' : (COLORS[item.action] || '#86efac'))
+            : phase === 'error' ? '#fb7185' : '#7dd3fc'
           var note = ''
           if (phase === 'done') {
-            if (item.action === 'stop') note = item.cancelled ? '已请求中止当前执行，并让主代理先处理你的最新要求。' : '主代理已不在执行中；这条反馈保留在当前会话。'
+            if (progressMode) {
+              if (hasProgress) note = '已同步主代理在主界面给出的最新阶段进展；有新的进展时会继续覆盖更新。'
+              else if (waitingProgress) note = '已收到，先让你安心等待；主代理出现真实阶段进展时会更新这张卡。'
+              else note = '主代理已结束本轮；这张卡没有捕获到新的阶段进展，请查看主界面里的最终结果。'
+            } else if (item.action === 'stop') note = item.cancelled ? '已请求中止当前执行，并让主代理先处理你的最新要求。' : '主代理已不在执行中；这条反馈保留在当前会话。'
             else if (item.action === 'adjust') note = !item.delivered ? '已立即反馈；建议未能送达主代理。' : item.interrupted ? '已请求停止旧的生成并保留纠偏要求；修正后的结果将接续交付。' : '已立即反馈；纠偏要求会在下一步合入，并继续约束本轮决策。'
             else note = '已立即反馈；没有额外打断，原任务继续。'
             if (item.delivered) note += ' 若与更早的纠偏冲突，以你最新一条为准。'
@@ -295,13 +336,20 @@
           var topBadges = [
             h('span', { key: 'action', className: 'lf-badge', style: { color: color } }, label)
           ]
-          notices.forEach(function (notice) {
-            var nphase = notice.phase || 'waiting'
+          if (notices.length === 1) {
+            var onlyNotice = notices[0]
+            var nphase = onlyNotice.phase || 'waiting'
             topBadges.push(h('span', {
-              key: notice.id || 'notice', className: 'lf-badge lf-notify-badge lf-n-' + nphase,
-              title: '这条反馈登记了完成后追加通知：' + (NOTICE_LABELS[nphase] || NOTICE_LABELS.waiting)
-            }, noticeBadgeText(notice)))
-          })
+              key: onlyNotice.id || 'notice', className: 'lf-badge lf-notify-badge lf-n-' + nphase,
+              title: '这条反馈登记了追加通知：' + (NOTICE_LABELS[nphase] || NOTICE_LABELS.waiting)
+            }, noticeBadgeText(onlyNotice, 0, 1)))
+          } else if (notices.length > 1) {
+            var summary = noticeSummary(notices)
+            topBadges.push(h('span', {
+              key: 'notice-summary', className: 'lf-badge lf-notify-badge lf-n-' + summary.phase,
+              title: '同一条反馈下共有 ' + notices.length + ' 条追加通知；卡片内列表可滚动查看'
+            }, summary.text))
+          }
           return h('div', { key: item.id, className: 'lf-card lf-' + phase },
             h('div', { className: 'lf-top' },
               h('span', { className: 'lf-dot' }),
@@ -312,16 +360,19 @@
             phase === 'thinking' ? h('div', { className: 'lf-wait' }, '监督员正在读你的插话', h('i'), h('i'), h('i')) : null,
             phase === 'replying' ? h('div', { className: 'lf-reply' }, item.reply || '正在组织回应…') : null,
             phase === 'done' ? h('div', { className: 'lf-reply' }, item.reply) : null,
+            waitingProgress ? h('div', { className: 'lf-wait' }, '等待主代理的真实进展', h('i'), h('i'), h('i')) : null,
             phase === 'error' ? h('div', { className: 'lf-error-text' }, item.error || '监督调用失败') : null,
             note ? h('div', { className: 'lf-note' }, note) : null,
-            notices.length ? h('div', { className: 'lf-notices' }, notices.map(function (notice) { return makeNotice(item, notice) })) : null
+            notices.length ? h('div', { className: 'lf-notices' }, notices.map(function (notice, index) { return { notice: notice, index: index } }).reverse().map(function (entry) {
+              return makeNotice(item, entry.notice, entry.index, notices.length)
+            })) : null
           )
         }
         var cards = visibleCards.map(makeCard)
         var searchTerms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
         var filteredCards = orderedFeedback.filter(function (item) {
           if (!searchTerms.length) return true
-          var status = item.phase === 'done' ? (LABELS[item.action] || '') : item.phase === 'error' ? '反馈失败' : '正在分析 即时回应'
+          var status = item.phase === 'done' ? (LABELS[item.action] || '') + (item.progressWatch ? ' 进展更新 等待进展 本轮已结束' : '') : item.phase === 'error' ? '反馈失败' : '正在分析 即时回应'
           var noticeSearch = (item.notifications || []).map(function (notice) {
             return ['追加通知', NOTICE_LABELS[notice.phase] || '', notice.reply || '', notice.error || ''].join(' ')
           }).join('\n')
