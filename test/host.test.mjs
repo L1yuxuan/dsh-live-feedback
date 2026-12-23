@@ -198,12 +198,23 @@ test('exports expect the standard Cordis host plugin shape', () => {
   assert.match(patch, /-\s+id:\s*ui-conversation\s*\n\s+config:\s*\n\s+busyEnter:\s*steer/)
 })
 
+test('private HTTP routes require DSH admission and the manifest declares the supported engine', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(manifest.engines.dsh, '>=0.2.3')
+  assert.equal(manifest.engines.node, '>=20.3')
+  const env = harness(() => 'ACTION: continue\n收到。')
+  assert.equal(env.route.kind, 'prefix')
+  assert.equal(env.route.path, API)
+  assert.equal(env.route.auth, 'required')
+  env.dispose()
+})
+
 test('package version, runtime export and /health advertise the same release', async () => {
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   assert.equal(version, manifest.version)
   const env = harness(() => 'ACTION: continue\n收到。')
   assert.equal((await env.health()).version, version)
-  assert.equal((await env.health()).version, '0.5.0')
+  assert.equal((await env.health()).version, '0.5.1')
   await env.dispose()
 })
 

@@ -12,7 +12,7 @@
 import { randomUUID } from 'node:crypto'
 
 export const name = 'dsh-live-feedback'
-export const version = '0.5.0'
+export const version = '0.5.1'
 export const inject = ['webServer', 'agents', 'storageDomain']
 
 const VERSION = version
@@ -1328,6 +1328,11 @@ export function apply(ctx) {
   ctx.effect(() => webServer.register({
     kind: 'prefix',
     path: API_PATH,
+    // The state endpoint contains private conversation excerpts. DSH owns
+    // authentication and route admission; do not authenticate this route by
+    // hand or accept anonymous requests. Declaring the policy explicitly makes
+    // the security contract part of this plugin's manifest and route registration.
+    auth: 'required',
     handler: async (req, res) => {
       const send = (code, body) => {
         if (res.writableEnded) return

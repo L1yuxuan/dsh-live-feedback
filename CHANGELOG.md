@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.5.1 — 2026-12-23
+
+### Security — explicit DSH route admission
+
+- The read-only feedback endpoints now explicitly register with `webServer.register({ auth: 'required', ... })`. DSH owns authentication and route admission; anonymous requests never reach the plugin handler. The `/state` payload includes private correction text and replies, so this boundary belongs to the host, not ad-hoc credential parsing in the plugin.
+- `package.json` declares `engines.dsh: ">=0.2.3"`, opting the package into DSH's route-admission contract and refusing older hosts. Verified with the installed DSH compatibility evaluator: `0.3.0-rc.4` and `0.2.3` are accepted; `0.2.2` is rejected.
+- Added a regression assertion for the manifest range and registered `auth` policy. Existing supervisor, notices, persistence and UI behavior are unchanged; no new dependencies or model calls.
+
+### Verified
+
+- **40/40 automated tests pass** (28 host + 12 client).
+- **Live DSH Desktop 0.3.0-rc.4 on Windows**: reloaded the plugin; the authenticated interface remained enabled and restored its 22 saved feedback records with controls intact. Direct unauthenticated `GET /health` and `GET /state?sessionId=any` returned `HTTP 401 unauthorized` from the host.
+- Bumped `package.json`, runtime export, `/health` and the manifest-consistency test to 0.5.1.
+
 ## 0.5.0 — 2026-12-22
 
 ### Added — progress sync and multi-notice threads
